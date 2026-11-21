@@ -1,0 +1,7 @@
+name = "educore-api"
+main = "src/index.js"
+compatibility_date = "2026-11-20"
+
+# Scaffold only. Do not bind production student data or enable write endpoints.
+# Configure ALLOWED_ORIGINS as a Worker variable after the authorized domains
+# and security review are approved. Never commit secrets to this file.

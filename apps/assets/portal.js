@@ -1,4 +1,4 @@
-const API=window.EDUCORE_API||"https://educore-api.andrewsarmy-cf.workers.dev";let me=null,csrf="";
+const API=window.EDUCORE_API||"/api";let me=null,csrf="";
 const $=s=>document.querySelector(s);
 async function req(path,opts={}){const h={"content-type":"application/json",...(opts.headers||{})};if(opts.method&&opts.method!=="GET"&&csrf)h["X-CSRF-Token"]=csrf;const r=await fetch(API+path,{...opts,headers:h,credentials:"include"});const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.message||d.error||"Request failed ("+r.status+")");return d}
 function esc(v){return String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}

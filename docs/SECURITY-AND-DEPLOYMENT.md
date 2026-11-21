@@ -1,44 +1,50 @@
-# Security, authorization, and deployment boundary
+# EduCore SIS — deployment and security notes
 
-## Current status
+## What is deployed
 
-EduCore remains a fictional-data prototype, not an approved school system. Never enter real student names, IDs, grades, attendance, parent details, schedules, or education records. Do not connect to PowerSchool, district identity, or school systems without written district authorization.
+EduCore is an independent demonstration SIS. It has no PowerSchool, district, school identity, or other external school-record connection. Only synthetic demo records belong in this application.
 
-The Cloudflare Pages preview is public. The Worker is a separate service and must be deployed/configured separately. Operational student, grade, and attendance routes remain disabled.
+- Cloudflare Pages: https://educore-sis.pages.dev
+- Administrator portal: https://educore-sis.pages.dev/admin/
+- Teacher portal: https://educore-sis.pages.dev/teacher/
+- Student and parent portal: https://educore-sis.pages.dev/public/
+- Substitute portal: https://educore-sis.pages.dev/sub/
+- Attendance Bridge: https://educore-sis.pages.dev/apps/attendance-bridge/
+- API Worker: https://educore-api.andrewsarmy-cf.workers.dev
+- D1 database: educore-sis-db
 
-## Development username/password authentication
+The four portals use a same-origin Pages Function proxy at /api/*, so browser sessions are first-party cookies on the Pages site. The API Worker uses D1 and a strict Pages-origin allowlist.
 
-The Worker now includes a limited authentication foundation for fictional-data development:
+## One required Cloudflare secret
 
-- Passwords are hashed server-side with PBKDF2-HMAC-SHA-256 (310,000 iterations) and a unique random salt using Web Crypto. Plaintext passwords are never stored.
-- Enrollment requires a one-time, expiring invite whose SHA-256 hash is stored in D1. No invite tokens or passwords are committed to Git.
-- Enrollment verifies the stored hash but deliberately does **not** activate the account.
-- Login rejects pending, suspended, and disabled accounts, uses a generic failure response, and rate-limits repeated username/IP-hash combinations.
-- Sessions use random opaque tokens; only token hashes are stored. The browser receives an HttpOnly, Secure, SameSite=None cookie because Pages and the API are separate origins. Mutating authenticated requests require a CSRF token.
-- CORS requires an exact ALLOWED_ORIGINS allowlist. Never use a wildcard with credentialed requests.
-- Logout revokes the server-side session. Audit events record authentication outcomes without recording passwords or tokens.
+The Worker is deployed as `educore-api`. In Cloudflare:
 
-### Account state
+1. Open **Workers & Pages** → **educore-api** → **Settings** → **Variables and Secrets**.
+2. Add a secret named exactly `andrewholmes_PASSWORD`.
+3. Set its value to a new, unique password that has not been posted in chat, GitHub, or source code. Use a password you do not use anywhere else.
+4. Save the secret and redeploy the Worker if Cloudflare prompts you.
 
-The seeded `andrewholmes` school-admin and `andrew.holmes` student accounts remain **pending**. No password or invite has been generated for either account. Login remains unavailable until an authorized operator separately activates an account after verifying its setup. The current prototype has no self-service activation or account-administration endpoint.
+The secret is used only for the initial `andrewholmes` administrator bootstrap. On the first successful sign-in, the Worker hashes the supplied password with PBKDF2-HMAC-SHA-256 and a random salt, stores only the hash in D1, and activates that administrator account. Later sign-ins validate against the stored hash; the Worker does not need the plaintext secret to authenticate that account after bootstrap. Do not put the secret value in Wrangler files, GitHub, or chat.
 
-### Deployment steps (development only)
+## Database
 
-1. Apply the authentication table additions in `database/schema.sql` to the existing D1 database using a reviewed migration.
-2. Deploy `api/` as a Worker.
-3. Set `ALLOWED_ORIGINS` to the exact Pages origin (for example, `https://educore-sis.pages.dev`) using a Worker variable.
-4. Test health and setup-status endpoints using fictional accounts only.
-5. If enrollment is to be tested, create short-lived, single-use invite hashes through a controlled operator process. Never put raw invite tokens in source control, chat, browser URLs, or logs.
-6. Verify enrollment hash round-trip, pending-account login denial, active-account login, CSRF rejection, logout revocation, and rate limiting before any further work.
+The original schema is `database/schema.sql`. The fictional demo expansion is `database/migrations/0002-functional-demo.sql`; it has been applied to the configured D1 database. It adds substitute role grants, announcements, substitute coverage records, and synthetic sample students, courses, sections, assignments, and grades.
 
-Do not activate either seeded account as part of this setup. A successful credential verification is not approval to access school records.
+## Important implementation limits
 
-## Before any real deployment
+This is a functional development foundation, not a completed commercial SIS or a certified secure production system. Some workflows and CRUD screens remain incomplete. In particular, student/parent relationship provisioning, substitute coverage administration, notifications, imports/exports, full scheduling, report generation, password recovery, MFA, and comprehensive record-level authorization still need implementation and testing. The Attendance Bridge currently remains a local-only prototype and does not write attendance to the API.
 
-Obtain written authorization from the district and approval from IT, privacy, security, legal, and records-retention owners. Confirm FERPA responsibilities, vendor terms, data ownership, permitted purposes, student/parent rights workflows, breach response, retention/deletion, and export requirements.
+Use only synthetic records. Do not enter actual student names, IDs, grades, attendance, parent details, or other education records. Do not describe this project as FERPA-certified or production-ready.
 
-A production design additionally needs district-approved SSO, MFA for privileged users, lifecycle provisioning/deprovisioning, deny-by-default school/student/class/guardian scoping on every server request, managed secrets and key rotation, scoped integration credentials, replay/idempotency controls, authoritative attendance-source rules, append-only audit review, backups, monitoring, threat modeling, independent security testing, and written go-live approval.
+## Authentication and security
 
-## Not implemented
+- Password hashes use PBKDF2-HMAC-SHA-256 with 310,000 iterations and a unique random salt.
+- Sessions use random opaque tokens; only token hashes are stored in D1.
+- Session cookies are HttpOnly, Secure, and SameSite=Lax.
+- Mutating authenticated API requests require a CSRF token.
+- Login attempts are rate-limited by username and hashed client IP.
+- API access is deny-by-default for unknown routes and checks role permissions server-side.
+- Audit events record authentication and selected data actions without recording passwords or session tokens.
+- The public Pages site is accessible to anyone. A private GitHub repository does not make its deployed Pages site private.
 
-Production-grade identity assurance, password reset, MFA, account activation UI, admin invite management, student/guardian/grade/attendance APIs, external attendance writes, district integrations, notifications, imports/exports, and official reporting are not enabled. This is not a complete PowerSchool replacement and is not certified FERPA-compliant.
+Before any real-world school use, this would require a full security review, independent testing, MFA, password recovery, account lifecycle controls, tested school/class/guardian scoping, backups, monitoring, retention policies, and legal/privacy approval.

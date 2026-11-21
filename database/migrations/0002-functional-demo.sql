@@ -20,7 +20,7 @@ INSERT OR IGNORE INTO sections(id,course_id,teacher_user_id,term_code,section_co
 ('demo-section-math','demo-course-math','user-admin-andrewholmes','2026-27','A'),
 ('demo-section-cs','demo-course-cs','user-admin-andrewholmes','2026-27','A'),
 ('demo-section-eng','demo-course-eng','user-admin-andrewholmes','2026-27','A');
-INSERT OR IGNORE INTO enrollments(id,student_id,section_id,status) SELECT 'en-'||s.local_student_key||'-'||c.course_code,s.id,c.id,'enrolled' FROM students s CROSS JOIN sections c WHERE s.school_id='school-demo-001' AND c.id IN('demo-section-math','demo-section-cs','demo-section-eng');
+INSERT OR IGNORE INTO enrollments(id,student_id,section_id,status) SELECT 'en-'||s.local_student_key||'-'||c.id,s.id,c.id,'enrolled' FROM students s CROSS JOIN sections c WHERE s.school_id='school-demo-001' AND c.id IN('demo-section-math','demo-section-cs','demo-section-eng');
 INSERT OR IGNORE INTO assignments(id,section_id,title,due_at,points_possible,published) VALUES
 ('demo-assignment-math','demo-section-math','Linear equations practice','2026-11-25',20,1),
 ('demo-assignment-cs','demo-section-cs','Variables and data types','2026-11-26',25,1),

@@ -1,42 +1,44 @@
 # Security, authorization, and deployment boundary
 
-## Current project status
+## Current status
 
-EduCore is a prototype being prepared for a possible school-district proposal. The repository and demo interfaces are not approved for operational use. All UI examples use fictional data. The Attendance Bridge stores events only in the current browser page and does not transmit them. The Worker exposes a health check only; all /v1/* operational routes return HTTP 503.
+EduCore remains a fictional-data prototype, not an approved school system. Never enter real student names, IDs, grades, attendance, parent details, schedules, or education records. Do not connect to PowerSchool, district identity, or school systems without written district authorization.
 
-**Never enter or upload actual student names, IDs, grades, attendance, parent details, schedules, credentials, or other education records into this prototype.** Do not connect it to PowerSchool, district identity, student information, or attendance systems.
+The Cloudflare Pages preview is public. The Worker is a separate service and must be deployed/configured separately. Operational student, grade, and attendance routes remain disabled.
+
+## Development username/password authentication
+
+The Worker now includes a limited authentication foundation for fictional-data development:
+
+- Passwords are hashed server-side with PBKDF2-HMAC-SHA-256 (310,000 iterations) and a unique random salt using Web Crypto. Plaintext passwords are never stored.
+- Enrollment requires a one-time, expiring invite whose SHA-256 hash is stored in D1. No invite tokens or passwords are committed to Git.
+- Enrollment verifies the stored hash but deliberately does **not** activate the account.
+- Login rejects pending, suspended, and disabled accounts, uses a generic failure response, and rate-limits repeated username/IP-hash combinations.
+- Sessions use random opaque tokens; only token hashes are stored. The browser receives an HttpOnly, Secure, SameSite=None cookie because Pages and the API are separate origins. Mutating authenticated requests require a CSRF token.
+- CORS requires an exact ALLOWED_ORIGINS allowlist. Never use a wildcard with credentialed requests.
+- Logout revokes the server-side session. Audit events record authentication outcomes without recording passwords or tokens.
+
+### Account state
+
+The seeded `andrewholmes` school-admin and `andrew.holmes` student accounts remain **pending**. No password or invite has been generated for either account. Login remains unavailable until an authorized operator separately activates an account after verifying its setup. The current prototype has no self-service activation or account-administration endpoint.
+
+### Deployment steps (development only)
+
+1. Apply the authentication table additions in `database/schema.sql` to the existing D1 database using a reviewed migration.
+2. Deploy `api/` as a Worker.
+3. Set `ALLOWED_ORIGINS` to the exact Pages origin (for example, `https://educore-sis.pages.dev`) using a Worker variable.
+4. Test health and setup-status endpoints using fictional accounts only.
+5. If enrollment is to be tested, create short-lived, single-use invite hashes through a controlled operator process. Never put raw invite tokens in source control, chat, browser URLs, or logs.
+6. Verify enrollment hash round-trip, pending-account login denial, active-account login, CSRF rejection, logout revocation, and rate limiting before any further work.
+
+Do not activate either seeded account as part of this setup. A successful credential verification is not approval to access school records.
 
 ## Before any real deployment
 
-Obtain written authorization from the district and have its IT, privacy, security, legal, and records-retention owners approve the design. Confirm FERPA responsibilities, vendor/service-provider terms where applicable, data ownership, permitted purposes, parental/student rights workflows, breach response, retention/deletion, and records export.
+Obtain written authorization from the district and approval from IT, privacy, security, legal, and records-retention owners. Confirm FERPA responsibilities, vendor terms, data ownership, permitted purposes, student/parent rights workflows, breach response, retention/deletion, and export requirements.
 
-A district-approved production design must include:
-
-1. **Identity** — district-approved SSO/identity provider, MFA for privileged users, lifecycle provisioning/deprovisioning, and no locally invented shared accounts.
-2. **Authorization** — deny-by-default role and relationship-based access. Enforce school, student, class, and guardian scope on the server for every request. Never trust a role or student ID supplied by the browser.
-3. **Data protection** — TLS in transit, managed encryption at rest, secrets in Cloudflare encrypted secret storage, key rotation, no secrets in Git, and data minimization.
-4. **API security** — short-lived scoped credentials, authenticated integration identities, request validation, replay/idempotency controls, rate limits, strict CORS allowlists, and explicit revocation.
-5. **Attendance integrity** — preserve source, event ID, event time, received time, actor, corrections, and reason. Prevent duplicate events. Define authoritative-source precedence and a reconciliation process before enabling writes.
-6. **Auditability** — append-only audit events for access and changes; restrict audit access and avoid copying sensitive payloads into logs.
-7. **Operations** — backups and tested restoration, monitoring, incident response, vulnerability management, dependency updates, accessibility, disaster recovery, and retention/deletion procedures.
-8. **Independent review** — threat model, penetration test, privacy impact review, and written go-live approval.
-
-## Cloudflare layout
-
-- Pages: deploy the repository root as the static prototype (index.html).
-- Worker: deploy separately from api/ using wrangler.toml.
-- D1: a dedicated US-jurisdiction database named `educore-sis-db` is provisioned. It contains the demonstration schema and two pending username/role placeholders only. No passwords, real student records, grades, or attendance events are stored.
-- CORS: configure an explicit comma-separated ALLOWED_ORIGINS Worker variable only after the actual approved origins are known. The Worker denies browser preflight requests from other origins.
-- Secrets: do not create production secrets until authorized. If approved, use Cloudflare encrypted secrets, never source files or GitHub Actions logs.
-
-## Safe prototype test
-
-- Open the root page and navigate to the SIS and Attendance Bridge.
-- Use only the built-in fictional examples.
-- The Attendance Bridge Add demo event action is local to the current page and is cleared on refresh.
-- The Worker GET /health endpoint reports scaffold status.
-- Operational routes under /v1/ intentionally return 503.
+A production design additionally needs district-approved SSO, MFA for privileged users, lifecycle provisioning/deprovisioning, deny-by-default school/student/class/guardian scoping on every server request, managed secrets and key rotation, scoped integration credentials, replay/idempotency controls, authoritative attendance-source rules, append-only audit review, backups, monitoring, threat modeling, independent security testing, and written go-live approval.
 
 ## Not implemented
 
-Production authentication, password enrollment, actual student/guardian records, grades, attendance writes, school integrations, notifications, imports/exports, and official reporting are not enabled. The seeded `andrewholmes` administrator and `andrew.holmes` student identities are pending placeholders only; they cannot sign in. A working UI is not evidence of authorization or compliance.
+Production-grade identity assurance, password reset, MFA, account activation UI, admin invite management, student/guardian/grade/attendance APIs, external attendance writes, district integrations, notifications, imports/exports, and official reporting are not enabled. This is not a complete PowerSchool replacement and is not certified FERPA-compliant.

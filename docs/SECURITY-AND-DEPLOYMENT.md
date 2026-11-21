@@ -25,7 +25,7 @@ A district-approved production design must include:
 
 - Pages: deploy the repository root as the static prototype (index.html).
 - Worker: deploy separately from api/ using wrangler.toml.
-- D1: not bound to the Worker yet. The SQL file is a draft for review, not a production migration.
+- D1: a dedicated US-jurisdiction database named `educore-sis-db` is provisioned. It contains the demonstration schema and two pending username/role placeholders only. No passwords, real student records, grades, or attendance events are stored.
 - CORS: configure an explicit comma-separated ALLOWED_ORIGINS Worker variable only after the actual approved origins are known. The Worker denies browser preflight requests from other origins.
 - Secrets: do not create production secrets until authorized. If approved, use Cloudflare encrypted secrets, never source files or GitHub Actions logs.
 
@@ -39,4 +39,4 @@ A district-approved production design must include:
 
 ## Not implemented
 
-Production authentication, actual student/guardian records, grades, attendance writes, school integrations, notifications, imports/exports, and official reporting are not enabled. A working UI is not evidence of authorization or compliance.
+Production authentication, password enrollment, actual student/guardian records, grades, attendance writes, school integrations, notifications, imports/exports, and official reporting are not enabled. The seeded `andrewholmes` administrator and `andrew.holmes` student identities are pending placeholders only; they cannot sign in. A working UI is not evidence of authorization or compliance.

@@ -2,6 +2,10 @@ name = "educore-api"
 main = "src/index.js"
 compatibility_date = "2026-11-20"
 
-# Scaffold only. Do not bind production student data or enable write endpoints.
-# Configure ALLOWED_ORIGINS as a Worker variable after the authorized domains
-# and security review are approved. Never commit secrets to this file.
+[[d1_databases]]
+binding = "DB"
+database_name = "educore-sis-db"
+database_id = "4fc78929-bc69-43d0-a449-8c65f416b1c0"
+
+# Operational API routes remain disabled until district authorization,
+# approved identity, and a security review are complete.

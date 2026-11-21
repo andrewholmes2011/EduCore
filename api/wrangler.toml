@@ -12,3 +12,22 @@ ALLOWED_ORIGINS = "https://educore-sis.pages.dev"
 
 # Add andrewholmes_PASSWORD as a Worker secret in Cloudflare.
 # Never put its value in this file or commit it to Git.
+
+[observability]
+enabled = false
+head_sampling_rate = 1
+redact_query_string = false
+
+[observability.logs]
+enabled = true
+head_sampling_rate = 1
+invocation_logs = true
+persist = true
+
+[observability.traces]
+enabled = false
+head_sampling_rate = 1
+persist = true
+
+[observability.issues]
+enabled = true

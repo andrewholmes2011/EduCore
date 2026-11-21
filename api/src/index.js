@@ -54,7 +54,7 @@ async function fetchHandler(request,env){
   const sessionToken=randomToken(),csrfToken=randomToken(24),expiresAt=new Date(Date.now()+SESSION_SECONDS*1000).toISOString().replace("T"," ").slice(0,19);
   await env.DB.prepare("INSERT INTO auth_sessions(id,user_id,token_hash,csrf_token,expires_at) VALUES(lower(hex(randomblob(16))),?,?,?,?)").bind(row.id,await digest(sessionToken),csrfToken,expiresAt).run();
   await audit(env,row.id,"login","success");
-  return json({success:true,csrfToken,expiresInSeconds:SESSION_SECONDS},{headers:{...headers,"set-cookie":setSessionCookie(sessionToken)}});
+  return json({success:true,csrfToken,expiresInSeconds:SESSION_SECONDS},200,{...headers,"set-cookie":setSessionCookie(sessionToken)});
  }
  if(path==="/v1/auth/me"&&request.method==="GET"){
   const session=await authSession(request,env);if(!session||session.account_status!=="active")return json({authenticated:false},401,headers);

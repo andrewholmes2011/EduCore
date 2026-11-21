@@ -62,7 +62,7 @@ async function createUser(data,e,u){
  if(!/^[a-z0-9][a-z0-9._-]{2,63}$/.test(username)||!display||!roles.includes(role))return json({error:"INVALID_USER"},400);
  const uid=id();
  try{
-  await e.DB.prepare("INSERT INTO users(id,school_id,identity_provider,external_subject,role,account_status) VALUES(?,?,'educore',? ,?,'pending')").bind(uid,u.school_id,username,role).run();
+  await e.DB.prepare("INSERT INTO users(id,school_id,identity_provider,external_subject,role,account_status) VALUES(?,?,'educore',? ,?,'pending')").bind(uid,u.school_id,username,role==="substitute"?"student":role).run();
   await e.DB.prepare("INSERT INTO account_profiles(user_id,username,display_name,setup_status) VALUES(?,?,?,'pending')").bind(uid,username,display).run();
   if(role==="substitute")await e.DB.prepare("INSERT INTO user_role_grants(user_id,school_id,role,granted_by_user_id) VALUES(?,?,?,?)").bind(uid,u.school_id,role,u.user_id).run();
   const token=rand();

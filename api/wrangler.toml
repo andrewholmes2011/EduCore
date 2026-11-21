@@ -7,8 +7,8 @@ binding = "DB"
 database_name = "educore-sis-db"
 database_id = "4fc78929-bc69-43d0-a449-8c65f416b1c0"
 
-# Exact Pages origin required for credentialed browser requests. Keep this allowlist narrow.
 [vars]
 ALLOWED_ORIGINS = "https://educore-sis.pages.dev"
 
-# Operational student, grade, and attendance routes remain disabled.
+# Add andrewholmes_PASSWORD as a Worker secret in Cloudflare.
+# Never put its value in this file or commit it to Git.

@@ -1,70 +1,125 @@
-const JSON_HEADERS={"content-type":"application/json; charset=utf-8","cache-control":"no-store, max-age=0","pragma":"no-cache","x-content-type-options":"nosniff","referrer-policy":"no-referrer"};
-const PBKDF2_ITERATIONS=310000;
-const SESSION_SECONDS=60*60*8;
-const encoder=new TextEncoder();
-function json(body,status=200,headers={}){return new Response(JSON.stringify(body),{status,headers:{...JSON_HEADERS,...headers}})}
-function cors(request,env){const origin=request.headers.get("Origin");const allowed=(env.ALLOWED_ORIGINS||"").split(",").map(x=>x.trim()).filter(Boolean);if(!origin||!allowed.includes(origin))return null;return {"access-control-allow-origin":origin,"access-control-allow-credentials":"true","access-control-allow-methods":"GET, POST, OPTIONS","access-control-allow-headers":"content-type, x-csrf-token","access-control-max-age":"600","vary":"Origin"}}
-function cookie(request,name){const raw=request.headers.get("Cookie")||"";for(const part of raw.split(";")){const i=part.indexOf("=");if(i>0&&part.slice(0,i).trim()===name)return part.slice(i+1).trim()}return ""}
-function b64(bytes){return btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"")}
-function unb64(value){const s=value.replace(/-/g,"+").replace(/_/g,"/");return Uint8Array.from(atob(s+"=".repeat((4-s.length%4)%4)),c=>c.charCodeAt(0))}
-async function digest(value){return b64(await crypto.subtle.digest("SHA-256",encoder.encode(value)))}
-async function passwordHash(password,salt){const key=await crypto.subtle.importKey("raw",encoder.encode(password),"PBKDF2",false,["deriveBits"]);const bits=await crypto.subtle.deriveBits({name:"PBKDF2",hash:"SHA-256",salt:unb64(salt),iterations:PBKDF2_ITERATIONS},key,256);return b64(bits)}
-function randomToken(bytes=32){const data=new Uint8Array(bytes);crypto.getRandomValues(data);return b64(data)}
-function constantTime(a,b){if(typeof a!=="string"||typeof b!=="string"||a.length!==b.length)return false;let v=0;for(let i=0;i<a.length;i++)v|=a.charCodeAt(i)^b.charCodeAt(i);return v===0}
-function setSessionCookie(token){return "educore_session="+token+"; Path=/; Max-Age="+SESSION_SECONDS+"; Secure; HttpOnly; SameSite=None"}
-function clearSessionCookie(){return "educore_session=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=None"}
-async function bodyJson(request){try{return await request.json()}catch{return null}}
-async function audit(env,userId,action,outcome){try{await env.DB.prepare("INSERT INTO audit_events (id,school_id,actor_user_id,action,resource_type,source_system,outcome) SELECT lower(hex(randomblob(16))),school_id,?,?,'auth','educore-api',? FROM users WHERE id=?").bind(userId||null,action,outcome,userId||"").run()}catch{}}
-async function authSession(request,env){const token=cookie(request,"educore_session");if(!token)return null;const tokenHash=await digest(token);const row=await env.DB.prepare("SELECT s.id AS session_id,s.user_id,s.csrf_token,u.school_id,u.role,u.account_status,p.username,p.display_name FROM auth_sessions s JOIN users u ON u.id=s.user_id JOIN account_profiles p ON p.user_id=u.id WHERE s.token_hash=? AND s.expires_at>datetime('now') AND s.revoked_at IS NULL").bind(tokenHash).first();return row||null}
-async function rateLimited(env,username,ipHash){const row=await env.DB.prepare("SELECT COUNT(*) AS attempts,MAX(attempted_at) AS latest FROM auth_login_attempts WHERE username_key=? AND ip_hash=? AND attempted_at>datetime('now','-15 minutes')").bind(username.toLowerCase(),ipHash).first();return (row?.attempts||0)>=8}
-async function recordAttempt(env,username,ipHash){await env.DB.prepare("INSERT INTO auth_login_attempts(username_key,ip_hash) VALUES(?,?)").bind(username.toLowerCase(),ipHash).run()}
-async function fetchHandler(request,env){
- const headers=cors(request,env);if(!headers)return json({error:"ORIGIN_NOT_ALLOWED"},403);
- if(request.method==="OPTIONS")return new Response(null,{status:204,headers});
- const url=new URL(request.url),path=url.pathname;
- if(path==="/health"&&request.method==="GET")return json({service:"EduCore API",status:"online",mode:"fictional-data-auth-preview",operational_data_enabled:false,student_and_attendance_routes_enabled:false},200,headers);
- if(path==="/v1/auth/setup-status"&&request.method==="GET"){
-  const rows=await env.DB.prepare("SELECT p.username,p.display_name,u.role,u.account_status,p.setup_status,CASE WHEN c.user_id IS NULL THEN 0 ELSE 1 END AS credential_created,c.verified_at FROM account_profiles p JOIN users u ON u.id=p.user_id LEFT JOIN auth_credentials c ON c.user_id=p.user_id ORDER BY p.username").all();
-  return json({accounts:rows.results||[],sign_in_enabled:false,note:"Demo accounts remain pending. Credential setup does not activate an account."},200,headers);
+const H={"content-type":"application/json; charset=utf-8","cache-control":"no-store","x-content-type-options":"nosniff","referrer-policy":"no-referrer"};
+const ITER=310000, TTL=28800, enc=new TextEncoder();
+const roles=["school_admin","registrar","teacher","counselor","parent","student","substitute"];
+const tables={students:{table:"students",admin:["GET","POST","PATCH","DELETE"],teacher:["GET"],substitute:["GET"],public:["GET"]},courses:{table:"courses",admin:["GET","POST","PATCH","DELETE"],teacher:["GET"],substitute:["GET"]},sections:{table:"sections",admin:["GET","POST","PATCH","DELETE"],teacher:["GET"],substitute:["GET"]},assignments:{table:"assignments",admin:["GET","POST","PATCH","DELETE"],teacher:["GET","POST","PATCH"],student:["GET"],parent:["GET"]},grades:{table:"grades",admin:["GET","POST","PATCH","DELETE"],teacher:["GET","POST","PATCH"],student:["GET"],parent:["GET"]},attendance:{table:"attendance_records",admin:["GET","POST","PATCH","DELETE"],teacher:["GET","POST","PATCH"],substitute:["GET","POST"],student:["GET"],parent:["GET"]},announcements:{table:"announcements",admin:["GET","POST","PATCH","DELETE"],teacher:["GET"],substitute:["GET"],student:["GET"],parent:["GET"]}};
+const json=(o,s=200,h={})=>new Response(JSON.stringify(o),{status:s,headers:{...H,...h}});
+const b64=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\\+/g,"-").replace(/\\//g,"_").replace(/=+$/,"");
+const unb64=s=>Uint8Array.from(atob(s.replace(/-/g,"+").replace(/_/g,"/")+"=".repeat((4-s.length%4)%4)),c=>c.charCodeAt(0));
+const rand=(n=32)=>{const b=new Uint8Array(n);crypto.getRandomValues(b);return b64(b)};
+const hash=async s=>b64(await crypto.subtle.digest("SHA-256",enc.encode(s)));
+const passhash=async(p,s)=>{const k=await crypto.subtle.importKey("raw",enc.encode(p),"PBKDF2",false,["deriveBits"]);return b64(await crypto.subtle.deriveBits({name:"PBKDF2",hash:"SHA-256",salt:unb64(s),iterations:ITER},k,256))};
+const eq=(a,b)=>typeof a==="string"&&typeof b==="string"&&a.length===b.length&&[...a].reduce((v,c,i)=>v|(c.charCodeAt(0)^b.charCodeAt(i)),0)===0;
+const cookie=(r)=>{for(const p of (r.headers.get("Cookie")||"").split(";")){const i=p.indexOf("=");if(i>0&&p.slice(0,i).trim()==="educore_session")return p.slice(i+1).trim()}return ""};
+const setCookie=t=>"educore_session="+t+"; Path=/; Max-Age="+TTL+"; Secure; HttpOnly; SameSite=None";
+const clearCookie="educore_session=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=None";
+function cors(r,e){const o=r.headers.get("Origin"),a=(e.ALLOWED_ORIGINS||"").split(",").map(x=>x.trim());return o&&a.includes(o)?{"access-control-allow-origin":o,"access-control-allow-credentials":"true","access-control-allow-methods":"GET,POST,PATCH,DELETE,OPTIONS","access-control-allow-headers":"content-type,x-csrf-token","access-control-max-age":"600","vary":"Origin"}:null}
+async function session(r,e){const t=cookie(r);if(!t)return null;return await e.DB.prepare("SELECT s.id session_id,s.csrf_token,u.id user_id,u.school_id,u.role,u.account_status,p.username,p.display_name FROM auth_sessions s JOIN users u ON u.id=s.user_id JOIN account_profiles p ON p.user_id=u.id WHERE s.token_hash=? AND s.expires_at>datetime('now') AND s.revoked_at IS NULL").bind(await hash(t)).first()}
+async function rolesFor(e,u){const x=await e.DB.prepare("SELECT role FROM user_role_grants WHERE user_id=? AND revoked_at IS NULL").bind(u.user_id).all();return [...new Set([u.role,...(x.results||[]).map(v=>v.role)])]}
+async function audit(e,u,action,resource,outcome){try{await e.DB.prepare("INSERT INTO audit_events(id,school_id,actor_user_id,action,resource_type,resource_id,source_system,outcome) VALUES(lower(hex(randomblob(16))),?,?,?,?,?,'educore-api',?)").bind(u?.school_id||"school-demo-001",u?.user_id||null,action,resource||"system",null,outcome).run()}catch{}}
+async function auth(r,e){const u=await session(r,e);if(!u||u.account_status!=="active")return {error:json({error:"UNAUTHENTICATED"},401)};return {u,roles:await rolesFor(e,u)}}
+function csrf(r,u){return eq(r.headers.get("X-CSRF-Token")||"",u.csrf_token)}
+const body=async r=>{try{return await r.json()}catch{return null}};
+const clean=(v,max=160)=>typeof v==="string"?v.trim().slice(0,max):"";
+const id=()=>crypto.randomUUID();
+async function adminBootstrapLogin(data,e,r){
+ if(data.username?.trim().toLowerCase()!=="andrewholmes"||!e.andrewholmes_PASSWORD)return null;
+ const u=await e.DB.prepare("SELECT u.id,u.school_id,u.role,u.account_status,p.username,p.display_name FROM users u JOIN account_profiles p ON p.user_id=u.id WHERE p.username='andrewholmes'").first();
+ if(!u||!["pending","active"].includes(u.account_status))return null;
+ let c=await e.DB.prepare("SELECT password_salt,password_hash FROM auth_credentials WHERE user_id=?").bind(u.id).first();
+ if(!c){
+  if(typeof data.password!=="string"||!eq(data.password,e.andrewholmes_PASSWORD))return null;
+  const salt=rand(16),ph=await passhash(data.password,salt);
+  await e.DB.prepare("INSERT OR IGNORE INTO auth_credentials(user_id,password_salt,password_hash,hash_iterations) VALUES(?,?,?,?)").bind(u.id,salt,ph,ITER).run();
+  c=await e.DB.prepare("SELECT password_salt,password_hash FROM auth_credentials WHERE user_id=?").bind(u.id).first();
+  if(!c||!eq(c.password_hash,await passhash(data.password,c.password_salt)))return null;
+  await e.DB.prepare("UPDATE users SET account_status='active' WHERE id=?").bind(u.id).run();
+  await e.DB.prepare("UPDATE account_profiles SET setup_status='active' WHERE user_id=?").bind(u.id).run();
+  u.account_status="active";
  }
- if(path==="/v1/auth/enroll"&&request.method==="POST"){
-  const data=await bodyJson(request);if(!data||typeof data.username!=="string"||typeof data.inviteToken!=="string"||typeof data.password!=="string")return json({error:"INVALID_REQUEST"},400,headers);
-  if(data.password.length<12||data.password.length>128)return json({error:"PASSWORD_POLICY",message:"Use a password between 12 and 128 characters."},400,headers);
-  const username=data.username.trim().toLowerCase();if(!/^[a-z0-9][a-z0-9._-]{2,63}$/.test(username))return json({error:"INVALID_REQUEST"},400,headers);
-  const inviteHash=await digest(data.inviteToken);const invite=await env.DB.prepare("SELECT i.id,i.user_id FROM auth_setup_invites i JOIN account_profiles p ON p.user_id=i.user_id JOIN users u ON u.id=i.user_id WHERE p.username=? AND i.token_hash=? AND i.expires_at>datetime('now') AND i.used_at IS NULL AND u.account_status='pending'").bind(username,inviteHash).first();
-  if(!invite)return json({error:"INVALID_OR_EXPIRED_INVITE"},403,headers);
-  const existing=await env.DB.prepare("SELECT user_id FROM auth_credentials WHERE user_id=?").bind(invite.user_id).first();if(existing)return json({error:"CREDENTIAL_ALREADY_EXISTS"},409,headers);
-  const salt=randomToken(16),hash=await passwordHash(data.password,salt);
-  const result=await env.DB.batch([
-   env.DB.prepare("INSERT INTO auth_credentials(user_id,password_salt,password_hash,hash_iterations) VALUES(?,?,?,?)").bind(invite.user_id,salt,hash,PBKDF2_ITERATIONS),
-   env.DB.prepare("UPDATE auth_setup_invites SET used_at=datetime('now') WHERE id=? AND used_at IS NULL").bind(invite.id)
-  ]);
-  if(!result?.length)return json({error:"SETUP_FAILED"},500,headers);
-  const check=await env.DB.prepare("SELECT password_hash FROM auth_credentials WHERE user_id=?").bind(invite.user_id).first();
-  if(!check||!constantTime(check.password_hash,await passwordHash(data.password,salt)))return json({error:"VERIFICATION_FAILED"},500,headers);
-  return json({success:true,credential_verified:true,account_activated:false,message:"Password hash verified. The account remains pending and cannot sign in until separately approved."},201,headers);
- }
- if(path==="/v1/auth/login"&&request.method==="POST"){
-  const data=await bodyJson(request);if(!data||typeof data.username!=="string"||typeof data.password!=="string")return json({error:"INVALID_CREDENTIALS"},401,headers);
-  const username=data.username.trim().toLowerCase();const ipHash=await digest(request.headers.get("CF-Connecting-IP")||"unknown");
-  if(await rateLimited(env,username,ipHash))return json({error:"RATE_LIMITED",message:"Too many attempts. Try again in 15 minutes."},429,headers);
-  const row=await env.DB.prepare("SELECT c.password_salt,c.password_hash,c.hash_iterations,u.id,u.account_status,p.username FROM account_profiles p JOIN users u ON u.id=p.user_id JOIN auth_credentials c ON c.user_id=u.id WHERE p.username=?").bind(username).first();
-  const valid=row&&constantTime(row.password_hash,await passwordHash(data.password,row.password_salt));
-  if(!valid||row.account_status!=="active"){await recordAttempt(env,username,ipHash);await audit(env,row?.id||null,"login","denied");return json({error:"INVALID_CREDENTIALS",message:"The username or password is incorrect, or the account is not active."},401,headers)}
-  const sessionToken=randomToken(),csrfToken=randomToken(24),expiresAt=new Date(Date.now()+SESSION_SECONDS*1000).toISOString().replace("T"," ").slice(0,19);
-  await env.DB.prepare("INSERT INTO auth_sessions(id,user_id,token_hash,csrf_token,expires_at) VALUES(lower(hex(randomblob(16))),?,?,?,?)").bind(row.id,await digest(sessionToken),csrfToken,expiresAt).run();
-  await audit(env,row.id,"login","success");
-  return json({success:true,csrfToken,expiresInSeconds:SESSION_SECONDS},200,{...headers,"set-cookie":setSessionCookie(sessionToken)});
- }
- if(path==="/v1/auth/me"&&request.method==="GET"){
-  const session=await authSession(request,env);if(!session||session.account_status!=="active")return json({authenticated:false},401,headers);
-  return json({authenticated:true,username:session.username,displayName:session.display_name,role:session.role,csrfToken:session.csrf_token},200,headers);
- }
- if(path==="/v1/auth/logout"&&request.method==="POST"){
-  const session=await authSession(request,env);if(session){if(!constantTime(request.headers.get("X-CSRF-Token")||"",session.csrf_token))return json({error:"CSRF_VALIDATION_FAILED"},403,headers);await env.DB.prepare("UPDATE auth_sessions SET revoked_at=datetime('now') WHERE id=?").bind(session.session_id).run();await audit(env,session.user_id,"logout","success")}
-  return json({success:true},200,{...headers,"set-cookie":clearSessionCookie()});
- }
- if(path.startsWith("/v1/"))return json({error:"NOT_CONFIGURED",message:"Student, grade, and attendance operations remain disabled in this development build."},503,headers);
- return json({error:"NOT_FOUND"},404,headers)
+ if(!eq(c.password_hash,await passhash(data.password||"",c.password_salt)))return null;
+ return u;
 }
-export default{async fetch(request,env){try{return await fetchHandler(request,env)}catch(error){return json({error:"INTERNAL_ERROR",message:"The request could not be completed."},500)}}};
+async function login(data,e,r){
+ const name=clean(data?.username,64).toLowerCase(),pw=data?.password;
+ if(!name||typeof pw!=="string")return json({error:"INVALID_CREDENTIALS"},401);
+ let u=null;
+ if(name==="andrewholmes")u=await adminBootstrapLogin(data,e,r);
+ if(!u){
+  const row=await e.DB.prepare("SELECT u.id,u.school_id,u.role,u.account_status,p.username,p.display_name,c.password_salt,c.password_hash FROM users u JOIN account_profiles p ON p.user_id=u.id JOIN auth_credentials c ON c.user_id=u.id WHERE p.username=?").bind(name).first();
+  if(row&&eq(row.password_hash,await passhash(pw,row.password_salt))&&row.account_status==="active")u=row;
+ }
+ if(!u){await audit(e,null,"login","auth","denied");return json({error:"INVALID_CREDENTIALS"},401)}
+ const token=rand(),csrfToken=rand(24),expires=new Date(Date.now()+TTL*1000).toISOString().replace("T"," ").slice(0,19);
+ await e.DB.prepare("INSERT INTO auth_sessions(id,user_id,token_hash,csrf_token,expires_at) VALUES(?,?,?,?,?)").bind(id(),u.id,await hash(token),csrfToken,expires).run();
+ await audit(e,{...u,user_id:u.id},"login","auth","success");
+ return json({success:true,csrfToken,expiresInSeconds:TTL,role:u.role,username:u.username},200,{"set-cookie":setCookie(token)});
+}
+async function createUser(data,e,u){
+ const username=clean(data.username,64).toLowerCase(),display=clean(data.displayName,100),role=clean(data.role,30);
+ if(!/^[a-z0-9][a-z0-9._-]{2,63}$/.test(username)||!display||!roles.includes(role))return json({error:"INVALID_USER"},400);
+ const uid=id();
+ try{
+  await e.DB.prepare("INSERT INTO users(id,school_id,identity_provider,external_subject,role,account_status) VALUES(?,?,'educore',? ,?,'pending')").bind(uid,u.school_id,username,role).run();
+  await e.DB.prepare("INSERT INTO account_profiles(user_id,username,display_name,setup_status) VALUES(?,?,?,'pending')").bind(uid,username,display).run();
+  if(role==="substitute")await e.DB.prepare("INSERT INTO user_role_grants(user_id,school_id,role,granted_by_user_id) VALUES(?,?,?,?)").bind(uid,u.school_id,role,u.user_id).run();
+  const token=rand();
+  await e.DB.prepare("INSERT INTO auth_setup_invites(user_id,token_hash,expires_at) VALUES(?,?,datetime('now','+24 hours'))").bind(uid,await hash(token)).run();
+  await audit(e,u,"user.create","users","success");
+  return json({success:true,username,role,accountStatus:"pending",setupToken:token,expiresInHours:24,message:"Copy this one-time setup token now. It will not be shown again."},201);
+ }catch{return json({error:"USER_CREATE_FAILED"},409)}
+}
+async function dataRoute(r,e,u,rs,path){
+ const parts=path.split("/").filter(Boolean),resource=parts[1],recordId=parts[2],cfg=tables[resource];
+ if(!cfg)return json({error:"UNKNOWN_RESOURCE"},404);
+ const method=r.method,role=rs.includes("school_admin")||rs.includes("registrar")?"admin":rs.includes("teacher")?"teacher":rs.includes("substitute")?"substitute":rs.includes("parent")?"parent":"student";
+ const allowed=cfg[role]||[];if(!allowed.includes(method)){await audit(e,u,"data."+method,resource,"denied");return json({error:"FORBIDDEN"},403)}
+ if(method!=="GET"&&!csrf(r,u))return json({error:"CSRF_VALIDATION_FAILED"},403);
+ const school=u.school_id;
+ if(resource==="students"){
+  if(role==="admin"&&method==="GET"){const x=await e.DB.prepare("SELECT id,local_student_key,grade_level,enrollment_status FROM students WHERE school_id=? ORDER BY local_student_key").bind(school).all();return json({items:x.results||[]})}
+  if(role==="admin"&&method==="POST"){const d=await body(r);if(!d)return json({error:"INVALID_BODY"},400);const sid=id();await e.DB.prepare("INSERT INTO students(id,school_id,local_student_key,grade_level) VALUES(?,?,?,?)").bind(sid,school,clean(d.studentKey,40),clean(d.grade,8)).run();await audit(e,u,"student.create","students","success");return json({id:sid},201)}
+ }
+ if(resource==="courses"&&role==="admin"){
+  if(method==="GET"){const x=await e.DB.prepare("SELECT id,course_code,title,credits,active FROM courses WHERE school_id=? ORDER BY course_code").bind(school).all();return json({items:x.results||[]})}
+  if(method==="POST"){const d=await body(r);const cid=id();await e.DB.prepare("INSERT INTO courses(id,school_id,course_code,title,credits) VALUES(?,?,?,?,?)").bind(cid,school,clean(d?.code,24),clean(d?.title,100),Number(d?.credits)||0).run();return json({id:cid},201)}
+ }
+ if(resource==="sections"){
+  if(method==="GET"){let q="SELECT s.id,s.term_code,s.section_code,c.course_code,c.title,s.teacher_user_id FROM sections s JOIN courses c ON c.id=s.course_id WHERE c.school_id=?";let args=[school];if(role!=="admin"){q+=" AND s.teacher_user_id=?";args.push(u.user_id)}const x=await e.DB.prepare(q).bind(...args).all();return json({items:x.results||[]})}
+  if(method==="POST"&&role==="admin"){const d=await body(r);const sid=id();await e.DB.prepare("INSERT INTO sections(id,course_id,teacher_user_id,term_code,section_code) SELECT ?,id,?,?,? FROM courses WHERE id=? AND school_id=?").bind(sid,clean(d?.teacherId,80)||null,clean(d?.term,24),clean(d?.code,24),clean(d?.courseId,80),school).run();return json({id:sid},201)}
+ }
+ if(resource==="assignments"){
+  if(method==="GET"){let q="SELECT a.id,a.section_id,a.title,a.due_at,a.points_possible,a.published FROM assignments a JOIN sections s ON s.id=a.section_id JOIN courses c ON c.id=s.course_id WHERE c.school_id=?";let args=[school];if(role==="teacher"||role==="substitute"){q+=" AND s.teacher_user_id=?";args.push(u.user_id)}if(role==="student"||role==="parent"){q+=" AND EXISTS(SELECT 1 FROM enrollments en JOIN student_user_access sua ON sua.student_id=en.student_id WHERE en.section_id=s.id AND sua.user_id=? AND sua.approved_at IS NOT NULL) AND a.published=1";args.push(u.user_id)}const x=await e.DB.prepare(q).bind(...args).all();return json({items:x.results||[]})}
+  if(method==="POST"&&role==="teacher"){const d=await body(r);const aid=id();const ok=await e.DB.prepare("INSERT INTO assignments(id,section_id,title,due_at,points_possible,published) SELECT ?,s.id,?,?,?,0 FROM sections s JOIN courses c ON c.id=s.course_id WHERE s.id=? AND s.teacher_user_id=? AND c.school_id=?").bind(aid,clean(d?.title,120),clean(d?.dueAt,40)||null,Number(d?.points)||null,clean(d?.sectionId,80),u.user_id,school).run();return json({id:aid},201)}
+ }
+ if(resource==="attendance"){
+  if(method==="GET"){let q="SELECT a.id,a.student_id,st.local_student_key,a.attendance_date,a.attendance_period,a.status FROM attendance_records a JOIN students st ON st.id=a.student_id WHERE a.school_id=?";let args=[school];if(role==="student"||role==="parent"){q+=" AND EXISTS(SELECT 1 FROM student_user_access x WHERE x.student_id=a.student_id AND x.user_id=? AND x.approved_at IS NOT NULL)";args.push(u.user_id)}else if(role==="teacher"||role==="substitute"){q+=" AND EXISTS(SELECT 1 FROM enrollments en JOIN sections s ON s.id=en.section_id WHERE en.student_id=a.student_id AND s.teacher_user_id=?)";args.push(u.user_id)}q+=" ORDER BY a.attendance_date DESC LIMIT 300";const x=await e.DB.prepare(q).bind(...args).all();return json({items:x.results||[]})}
+  if(method==="POST"&&(role==="admin"||role==="teacher"||role==="substitute")){const d=await body(r);const student=clean(d?.studentId,80);if(role!=="admin"){const ok=await e.DB.prepare("SELECT 1 FROM enrollments en JOIN sections s ON s.id=en.section_id WHERE en.student_id=? AND s.teacher_user_id=? LIMIT 1").bind(student,u.user_id).first();if(!ok)return json({error:"FORBIDDEN"},403)}const aid=id();await e.DB.prepare("INSERT INTO attendance_records(id,student_id,school_id,attendance_date,attendance_period,status,created_by_user_id) SELECT ?,id,?,?,?, ?,? FROM students WHERE id=? AND school_id=?").bind(aid,clean(d?.date,10),clean(d?.period,20)||"daily",clean(d?.status,24),u.user_id,student,school).run();await audit(e,u,"attendance.create","attendance","success");return json({id:aid},201)}
+ }
+ if(resource==="grades"){
+  if(method==="GET"){let q="SELECT g.id,g.assignment_id,g.student_id,g.score,g.status,a.title FROM grades g JOIN assignments a ON a.id=g.assignment_id JOIN sections s ON s.id=a.section_id JOIN courses c ON c.id=s.course_id WHERE c.school_id=?";let args=[school];if(role==="teacher"){q+=" AND s.teacher_user_id=?";args.push(u.user_id)}if(role==="student"||role==="parent"){q+=" AND EXISTS(SELECT 1 FROM student_user_access x WHERE x.student_id=g.student_id AND x.user_id=? AND x.approved_at IS NOT NULL) AND a.published=1";args.push(u.user_id)}const x=await e.DB.prepare(q).bind(...args).all();return json({items:x.results||[]})}
+  if(method==="POST"&&role==="teacher"){const d=await body(r);const gid=id();const ok=await e.DB.prepare("INSERT INTO grades(id,assignment_id,student_id,score,status) SELECT ?,a.id,?, ?, 'graded' FROM assignments a JOIN sections s ON s.id=a.section_id WHERE a.id=? AND s.teacher_user_id=?").bind(gid,clean(d?.studentId,80),Number(d?.score),clean(d?.assignmentId,80),u.user_id).run();return json({id:gid},201)}
+ }
+ if(resource==="announcements"&&method==="GET"){const x=await e.DB.prepare("SELECT id,title,body,published_at FROM announcements WHERE school_id=? AND published=1 ORDER BY published_at DESC LIMIT 100").bind(school).all();return json({items:x.results||[]})}
+ return json({error:"OPERATION_NOT_IMPLEMENTED"},501);
+}
+async function handle(r,e){
+ const ch=cors(r,e);if(!ch)return json({error:"ORIGIN_NOT_ALLOWED"},403);
+ if(r.method==="OPTIONS")return new Response(null,{status:204,headers:ch});
+ const p=new URL(r.url).pathname;
+ if(p==="/health")return json({service:"EduCore API",status:"online",mode:"fictional-data",liveDistrictConnections:false},200,ch);
+ if(p==="/v1/auth/login"&&r.method==="POST")return login(await body(r),e,r);
+ if(p==="/v1/auth/enroll"&&r.method==="POST"){
+  const d=await body(r);if(!d||typeof d.username!=="string"||typeof d.setupToken!=="string"||typeof d.password!=="string"||d.password.length<14||d.password.length>128)return json({error:"INVALID_ENROLLMENT"},400,ch);
+  const inv=await e.DB.prepare("SELECT i.id,i.user_id FROM auth_setup_invites i JOIN account_profiles p ON p.user_id=i.user_id WHERE p.username=? AND i.token_hash=? AND i.used_at IS NULL AND i.expires_at>datetime('now')").bind(d.username.trim().toLowerCase(),await hash(d.setupToken)).first();if(!inv)return json({error:"INVALID_OR_EXPIRED_TOKEN"},403,ch);
+  const salt=rand(16),ph=await passhash(d.password,salt);await e.DB.batch([e.DB.prepare("INSERT INTO auth_credentials(user_id,password_salt,password_hash,hash_iterations) VALUES(?,?,?,?)").bind(inv.user_id,salt,ph,ITER),e.DB.prepare("UPDATE auth_setup_invites SET used_at=datetime('now') WHERE id=?").bind(inv.id)]);return json({success:true,message:"Password saved. An administrator must activate this account."},201,ch);
+ }
+ if(p==="/v1/auth/me"&&r.method==="GET"){const a=await auth(r,e);if(a.error)return a.error;return json({authenticated:true,username:a.u.username,displayName:a.u.display_name,role:a.u.role,roles:a.roles,csrfToken:a.u.csrf_token},200,ch)}
+ if(p==="/v1/auth/logout"&&r.method==="POST"){const a=await auth(r,e);if(!a.error){if(!csrf(r,a.u))return json({error:"CSRF_VALIDATION_FAILED"},403,ch);await e.DB.prepare("UPDATE auth_sessions SET revoked_at=datetime('now') WHERE id=?").bind(a.u.session_id).run()}return json({success:true},200,{...ch,"set-cookie":clearCookie})}
+ const a=await auth(r,e);if(a.error)return a.error;
+ if(p==="/v1/admin/users"&&r.method==="GET"){if(!a.roles.includes("school_admin")&&!a.roles.includes("registrar"))return json({error:"FORBIDDEN"},403);const x=await e.DB.prepare("SELECT u.id,p.username,p.display_name,u.role,u.account_status,p.setup_status FROM users u JOIN account_profiles p ON p.user_id=u.id WHERE u.school_id=? ORDER BY p.username").bind(a.u.school_id).all();return json({items:x.results||[]},200,ch)}
+ if(p==="/v1/admin/users"&&r.method==="POST"){if(!a.roles.includes("school_admin"))return json({error:"FORBIDDEN"},403);if(!csrf(r,a.u))return json({error:"CSRF_VALIDATION_FAILED"},403);return createUser(await body(r),e,a.u)}
+ if(p.startsWith("/v1/admin/users/")&&r.method==="PATCH"){if(!a.roles.includes("school_admin"))return json({error:"FORBIDDEN"},403);if(!csrf(r,a.u))return json({error:"CSRF_VALIDATION_FAILED"},403);const uid=p.split("/").pop(),d=await body(r);if(!["active","suspended","disabled","pending"].includes(d?.status))return json({error:"INVALID_STATUS"},400);await e.DB.prepare("UPDATE users SET account_status=? WHERE id=? AND school_id=?").bind(d.status,uid,a.u.school_id).run();await e.DB.prepare("UPDATE account_profiles SET setup_status=? WHERE user_id=?").bind(d.status==="active"?"active":"locked",uid).run();await audit(e,a.u,"user.status","users","success");return json({success:true})}
+ if(p.startsWith("/v1/"))return dataRoute(r,e,a.u,a.roles,p);
+ return json({error:"NOT_FOUND"},404,ch);
+}
+export default{async fetch(r,e){try{return await handle(r,e)}catch(err){return json({error:"INTERNAL_ERROR",message:"Request failed. Check Worker logs for the request ID."},500)}}};

@@ -42,3 +42,8 @@ Do not add API tokens, secrets, real student data, or district credentials to th
 ## Current status
 
 Phase 0: repository foundation and non-operational UI prototypes. Authentication, production APIs, integrations, and live attendance writes are not enabled.
+
+
+## Cloudflare preview
+
+The static prototype is connected to the Cloudflare Pages project `educore-sis` at https://educore-sis.pages.dev. The deployment is a prototype only and must not receive real student information. The API remains disabled for operational data.

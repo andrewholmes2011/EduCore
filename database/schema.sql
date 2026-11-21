@@ -25,3 +25,38 @@ INSERT OR IGNORE INTO users (id,school_id,identity_provider,external_subject,rol
 INSERT OR IGNORE INTO account_profiles (user_id,username,display_name,setup_status) VALUES ('user-admin-andrewholmes','andrewholmes','EduCore Administrator','pending');
 INSERT OR IGNORE INTO users (id,school_id,identity_provider,external_subject,role,account_status) VALUES ('user-student-andrew-holmes','school-demo-001','pending_setup','andrew.holmes','student','pending');
 INSERT OR IGNORE INTO account_profiles (user_id,username,display_name,setup_status) VALUES ('user-student-andrew-holmes','andrew.holmes','Andrew Holmes','pending');
+
+-- Local-password authentication for fictional-data development only.
+-- Accounts remain pending until a separate authorized activation step.
+CREATE TABLE IF NOT EXISTS auth_credentials (
+ user_id TEXT PRIMARY KEY REFERENCES users(id),
+ password_salt TEXT NOT NULL,
+ password_hash TEXT NOT NULL,
+ hash_iterations INTEGER NOT NULL,
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS auth_setup_invites (
+ id TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+ user_id TEXT NOT NULL REFERENCES users(id),
+ token_hash TEXT NOT NULL UNIQUE,
+ expires_at TEXT NOT NULL,
+ used_at TEXT,
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS auth_sessions (
+ id TEXT PRIMARY KEY,
+ user_id TEXT NOT NULL REFERENCES users(id),
+ token_hash TEXT NOT NULL UNIQUE,
+ csrf_token TEXT NOT NULL,
+ expires_at TEXT NOT NULL,
+ revoked_at TEXT,
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS auth_login_attempts (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ username_key TEXT NOT NULL,
+ ip_hash TEXT NOT NULL,
+ attempted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_auth_sessions_user_expiry ON auth_sessions(user_id,expires_at);
+CREATE INDEX IF NOT EXISTS idx_auth_attempts_window ON auth_login_attempts(username_key,ip_hash,attempted_at);

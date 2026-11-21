@@ -122,4 +122,4 @@ async function handle(r,e){
  if(p.startsWith("/v1/"))return dataRoute(r,e,a.u,a.roles,p);
  return json({error:"NOT_FOUND"},404,ch);
 }
-export default{async fetch(r,e){try{return await handle(r,e)}catch(err){return json({error:"INTERNAL_ERROR",message:"Request failed. Check Worker logs for the request ID."},500)}}};
+export default{async fetch(r,e){const ch=cors(r,e);try{const response=await handle(r,e);if(!ch)return response;const headers=new Headers(response.headers);for(const [k,v] of Object.entries(ch))headers.set(k,v);return new Response(response.body,{status:response.status,statusText:response.statusText,headers})}catch(err){const response=json({error:"INTERNAL_ERROR",message:"Request failed. Check Worker logs for the request ID."},500);if(ch){const headers=new Headers(response.headers);for(const [k,v] of Object.entries(ch))headers.set(k,v);return new Response(response.body,{status:500,headers})}return response}}};

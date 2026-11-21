@@ -1,11 +1,9 @@
--- EduCore SIS: draft relational schema for architecture review.
--- NOT APPROVED FOR PRODUCTION. No student records or seed data are included.
--- Do not provision this schema for real education records until district
--- authorization, privacy review, security assessment, retention policy, and
--- approved identity/access controls are complete.
+-- EduCore SIS demonstration schema. NOT APPROVED FOR SCHOOL OPERATIONS.
+-- Seeded identities are pending placeholders only; no passwords or secrets are stored.
 PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS schools (id TEXT PRIMARY KEY, display_name TEXT NOT NULL, timezone TEXT NOT NULL DEFAULT 'America/Los_Angeles', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, school_id TEXT NOT NULL REFERENCES schools(id), identity_provider TEXT NOT NULL, external_subject TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('district_admin','school_admin','registrar','teacher','counselor','parent','student')), account_status TEXT NOT NULL DEFAULT 'pending' CHECK(account_status IN ('pending','active','suspended','disabled')), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(identity_provider,external_subject));
+CREATE TABLE IF NOT EXISTS account_profiles (user_id TEXT PRIMARY KEY REFERENCES users(id), username TEXT NOT NULL UNIQUE COLLATE NOCASE, display_name TEXT NOT NULL, setup_status TEXT NOT NULL DEFAULT 'pending' CHECK(setup_status IN ('pending','active','locked')), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS students (id TEXT PRIMARY KEY, school_id TEXT NOT NULL REFERENCES schools(id), local_student_key TEXT NOT NULL, grade_level TEXT, enrollment_status TEXT NOT NULL DEFAULT 'active' CHECK(enrollment_status IN ('active','inactive','withdrawn')), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(school_id,local_student_key));
 CREATE TABLE IF NOT EXISTS student_user_access (student_id TEXT NOT NULL REFERENCES students(id), user_id TEXT NOT NULL REFERENCES users(id), relationship TEXT NOT NULL CHECK(relationship IN ('student_self','parent_guardian','authorized_staff')), approved_at TEXT, PRIMARY KEY(student_id,user_id,relationship));
 CREATE TABLE IF NOT EXISTS courses (id TEXT PRIMARY KEY, school_id TEXT NOT NULL REFERENCES schools(id), course_code TEXT NOT NULL, title TEXT NOT NULL, credits REAL NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)), UNIQUE(school_id,course_code));
@@ -22,3 +20,8 @@ CREATE INDEX IF NOT EXISTS idx_attendance_school_date ON attendance_records(scho
 CREATE INDEX IF NOT EXISTS idx_attendance_student_date ON attendance_records(student_id,attendance_date);
 CREATE INDEX IF NOT EXISTS idx_enrollments_section ON enrollments(section_id,status);
 CREATE INDEX IF NOT EXISTS idx_audit_school_time ON audit_events(school_id,occurred_at);
+INSERT OR IGNORE INTO schools (id,display_name,timezone) VALUES ('school-demo-001','EduCore Demonstration School','America/Los_Angeles');
+INSERT OR IGNORE INTO users (id,school_id,identity_provider,external_subject,role,account_status) VALUES ('user-admin-andrewholmes','school-demo-001','pending_setup','andrewholmes','school_admin','pending');
+INSERT OR IGNORE INTO account_profiles (user_id,username,display_name,setup_status) VALUES ('user-admin-andrewholmes','andrewholmes','EduCore Administrator','pending');
+INSERT OR IGNORE INTO users (id,school_id,identity_provider,external_subject,role,account_status) VALUES ('user-student-andrew-holmes','school-demo-001','pending_setup','andrew.holmes','student','pending');
+INSERT OR IGNORE INTO account_profiles (user_id,username,display_name,setup_status) VALUES ('user-student-andrew-holmes','andrew.holmes','Andrew Holmes','pending');

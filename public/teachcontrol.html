@@ -248,7 +248,10 @@
       state.room = sel.value;
       disconnect();
       loadDevices();
+      connect();
     });
+   
+
     loadDevices();
   }
 
@@ -293,7 +296,7 @@
     state.manualClose = false;
 
     const proto = location.protocol === "https:" ? "wss" : "ws";
-    const url = `${proto}://${location.host}/ws?code=${encodeURIComponent(state.room)}&role=teacher`;
+        const url = proto + "://" + location.host + "/api/teacher/ws/" + encodeURIComponent(state.room);
     log(`Connecting ${url}`);
 
     const ws = new WebSocket(url);

@@ -171,7 +171,7 @@ async function startBroadcast() {
         height: { ideal: 1080, max: 1080 },
         frameRate: { ideal: 30, max: 30 },
       },
-      audio: false,
+      audio: true,
     });
   } catch {
     showError("Screen selection was cancelled or blocked by the browser.");

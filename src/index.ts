@@ -8,13 +8,15 @@ export { ClassroomRoom };
 const SESSION_TTL_SECONDS = 8 * 60 * 60;
 const CODE_RE = /^[A-Z2-9]{6}$/;
 const SESSION_ID_RE = /^[\w-]{8,128}$/;
-const TRACK_RE = /^(screen|audio)-[\w-]{4,40}$/;
+const TRACK_RE = /^screen-[\w-]{4,40}$/;
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 interface Teacher {
   id: number;
   username: string;
 }
+
+// ---------- helpers ----------
 
 function json(data: unknown, status = 200, extra: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(data), {
@@ -36,6 +38,7 @@ async function readJson<T>(req: Request): Promise<Partial<T> | null> {
 }
 
 function randomCode(): string {
+  // 32 characters divides 256 evenly, so modulo gives an unbiased pick.
   const bytes = crypto.getRandomValues(new Uint8Array(6));
   return Array.from(bytes, (b) => CODE_ALPHABET[b % CODE_ALPHABET.length]).join("");
 }
@@ -68,6 +71,8 @@ async function ownedClassroom(env: Env, teacherId: number, code: string) {
     .bind(code, teacherId)
     .first<{ id: number; code: string; name: string }>();
 }
+
+// ---------- routes ----------
 
 async function handleApi(req: Request, env: Env, url: URL): Promise<Response> {
   const p = url.pathname;
@@ -143,42 +148,26 @@ async function handleApi(req: Request, env: Env, url: URL): Promise<Response> {
     return roomStub(env, c.code).fetch("https://room/ws", { headers: h });
   }
 
-  // Broadcast (teacher): publish video and optional audio in one session
+  // Broadcast (teacher)
   if (p === "/api/sfu/publish" && m === "POST") {
     const t = await teacher(req, env);
-    const b = await readJson<{ code: string; sdp: string; mids: { video: string; audio?: string | null } }>(req);
-    if (!b || !CODE_RE.test(b.code ?? "") || !b.sdp || !b.mids?.video) return fail("Invalid publish request");
-    if (!(await ownedClassroom(env, t.id, b.code!))) return fail("Classroom not found", 404);
+    const b = await readJson<{ code: string; sdp: string; mid: string }>(req);
+    if (!b || !CODE_RE.test(b.code ?? "") || !b.sdp || !b.mid) return fail("Invalid publish request");
+    if (!(await ownedClassroom(env, t.id, b.code))) return fail("Classroom not found", 404);
 
     const sessionId = await newSession(env);
-    const id = crypto.randomUUID().slice(0, 8);
-    const trackName = `screen-${id}`;
-    const audioTrackName = b.mids.audio ? `audio-${id}` : null;
-
-    const tracks: Array<{ location: string; trackName: string; mid: string }> = [
-      { location: "local", trackName, mid: b.mids.video },
-    ];
-    if (audioTrackName && b.mids.audio) {
-      tracks.push({ location: "local", trackName: audioTrackName, mid: b.mids.audio });
-    }
-
+    const trackName = `screen-${crypto.randomUUID().slice(0, 8)}`;
     const res = await addTracks(env, sessionId, {
       sessionDescription: { type: "offer", sdp: b.sdp },
-      tracks,
+      tracks: [{ location: "local", trackName, mid: b.mid }],
     });
-    return json({ sessionId, trackName, audioTrackName, sessionDescription: res.sessionDescription });
+    return json({ sessionId, trackName, sessionDescription: res.sessionDescription });
   }
 
   if (p === "/api/broadcast/start" && m === "POST") {
     const t = await teacher(req, env);
-    const b = await readJson<{ code: string; sessionId: string; trackName: string; audioTrackName: string | null }>(req);
-    if (
-      !b ||
-      !CODE_RE.test(b.code ?? "") ||
-      !SESSION_ID_RE.test(b.sessionId ?? "") ||
-      !TRACK_RE.test(b.trackName ?? "") ||
-      (b.audioTrackName != null && !TRACK_RE.test(b.audioTrackName))
-    ) {
+    const b = await readJson<{ code: string; sessionId: string; trackName: string }>(req);
+    if (!b || !CODE_RE.test(b.code ?? "") || !SESSION_ID_RE.test(b.sessionId ?? "") || !TRACK_RE.test(b.trackName ?? "")) {
       return fail("Invalid broadcast request");
     }
     const c = await ownedClassroom(env, t.id, b.code!);
@@ -195,7 +184,6 @@ async function handleApi(req: Request, env: Env, url: URL): Promise<Response> {
         broadcastId: inserted.meta.last_row_id,
         sessionId: b.sessionId,
         trackName: b.trackName,
-        audioTrackName: b.audioTrackName ?? null,
       }),
     });
     return json(await res.json());
@@ -210,19 +198,6 @@ async function handleApi(req: Request, env: Env, url: URL): Promise<Response> {
     return json({ ok: true });
   }
 
-  // Forced full screen toggle (teacher)
-  if (p === "/api/broadcast/force" && m === "POST") {
-    const t = await teacher(req, env);
-    const b = await readJson<{ code: string; enabled: boolean }>(req);
-    const c = b && CODE_RE.test(b.code ?? "") ? await ownedClassroom(env, t.id, b.code!) : null;
-    if (!c) return fail("Classroom not found", 404);
-    await roomStub(env, c.code).fetch("https://room/force", {
-      method: "POST",
-      body: JSON.stringify({ enabled: !!b!.enabled }),
-    });
-    return json({ ok: true });
-  }
-
   if (p === "/api/broadcast/status" && m === "GET") {
     const t = await teacher(req, env);
     const code = url.searchParams.get("code") ?? "";
@@ -231,38 +206,23 @@ async function handleApi(req: Request, env: Env, url: URL): Promise<Response> {
     return roomStub(env, c.code).fetch("https://room/state");
   }
 
-  // SFU signaling (student subscribe/answer, only for the live publisher session)
+  // SFU signaling (student subscribe/answer is public but only for the live publisher session)
   if (p === "/api/sfu/subscribe" && m === "POST") {
-    const b = await readJson<{ code: string; publisherSessionId: string; trackName: string; audioTrackName: string | null }>(req);
-    if (
-      !b ||
-      !CODE_RE.test(b.code ?? "") ||
-      !SESSION_ID_RE.test(b.publisherSessionId ?? "") ||
-      !TRACK_RE.test(b.trackName ?? "") ||
-      (b.audioTrackName != null && !TRACK_RE.test(b.audioTrackName))
-    ) {
+    const b = await readJson<{ code: string; publisherSessionId: string; trackName: string }>(req);
+    if (!b || !CODE_RE.test(b.code ?? "") || !SESSION_ID_RE.test(b.publisherSessionId ?? "") || !TRACK_RE.test(b.trackName ?? "")) {
       return fail("Invalid subscribe request");
     }
     const state = await roomStub(env, b.code!)
       .fetch("https://room/state")
-      .then((r) => r.json<{ active: boolean; sessionId: string | null; trackName: string | null; audioTrackName: string | null }>());
-    if (
-      !state.active ||
-      state.sessionId !== b.publisherSessionId ||
-      state.trackName !== b.trackName ||
-      (state.audioTrackName ?? null) !== (b.audioTrackName ?? null)
-    ) {
+      .then((r) => r.json<{ active: boolean; sessionId: string | null; trackName: string | null }>());
+    if (!state.active || state.sessionId !== b.publisherSessionId || state.trackName !== b.trackName) {
       return fail("No matching active broadcast", 409);
     }
 
     const sessionId = await newSession(env);
-    const tracks: Array<{ location: string; sessionId: string; trackName: string }> = [
-      { location: "remote", sessionId: b.publisherSessionId, trackName: b.trackName },
-    ];
-    if (b.audioTrackName) {
-      tracks.push({ location: "remote", sessionId: b.publisherSessionId, trackName: b.audioTrackName });
-    }
-    const res = await addTracks(env, sessionId, { tracks });
+    const res = await addTracks(env, sessionId, {
+      tracks: [{ location: "remote", sessionId: b.publisherSessionId, trackName: b.trackName }],
+    });
     return json({
       sessionId,
       sessionDescription: res.sessionDescription,
@@ -343,11 +303,14 @@ async function login(req: Request, env: Env): Promise<Response> {
   });
 }
 
+// ---------- entry ----------
+
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
     try {
       if (url.pathname.startsWith("/api/")) return await handleApi(req, env, url);
+      // Only /api/* reaches the Worker (see run_worker_first); anything else is a static asset miss.
       return new Response("Not found", { status: 404 });
     } catch (err) {
       if (err instanceof Response) return err;

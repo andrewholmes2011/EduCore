@@ -1,4 +1,4 @@
-// Teacher dashboard. Screen and optional system audio come from getDisplayMedia.
+// Teacher dashboard. Screen capture uses the browser's native getDisplayMedia prompt.
 
 const el = (id) => document.getElementById(id);
 
@@ -10,7 +10,7 @@ const S = {
   ws: null,
   wsRetry: 0,
   wsTimer: null,
-  force: false,
+  selecting: false,
 };
 
 function showError(msg) {
@@ -26,11 +26,6 @@ function showView(loggedIn) {
   el("loginView").classList.toggle("hidden", loggedIn);
   el("dashView").classList.toggle("hidden", !loggedIn);
   el("logoutBtn").classList.toggle("hidden", !loggedIn);
-}
-
-function renderForceButton() {
-  el("forceBtn").textContent = S.force ? "Disable Forced Screen" : "Enable Forced Screen";
-  el("forceBtn").disabled = !S.code;
 }
 
 // ---------- auth ----------
@@ -75,6 +70,7 @@ async function loadClassrooms() {
   sel.innerHTML = "";
   for (const c of classrooms) sel.append(new Option(`${c.name} (${c.code})`, c.code));
   if (classrooms.length === 0) {
+    el("accessCode").textContent = "—";
     selectClassroom(null);
   } else {
     selectClassroom(sel.value);
@@ -85,7 +81,6 @@ function selectClassroom(code) {
   S.code = code;
   el("accessCode").textContent = code ?? "—";
   el("startBtn").disabled = !code;
-  renderForceButton();
   connectTeacherSocket();
 }
 
@@ -106,22 +101,8 @@ el("createBtn").addEventListener("click", async () => {
     await api("/api/classroom/create", { method: "POST", body: { name } });
     el("newClassName").value = "";
     await loadClassrooms();
-  } catch (err) {
-    showError(err.message);
-  }
-});
-
-// ---------- forced full screen toggle ----------
-
-el("forceBtn").addEventListener("click", async () => {
-  if (!S.code) return;
-  showError("");
-  try {
-    await api("/api/broadcast/force", {
-      method: "POST",
-      body: { code: S.code, enabled: !S.force },
-    });
-    // The server pushes the new state to all connected teacher and student sockets.
+    el("classSelect").value = el("classSelect").options[0]?.value ?? "";
+    selectClassroom(el("classSelect").value);
   } catch (err) {
     showError(err.message);
   }
@@ -144,15 +125,14 @@ function connectTeacherSocket() {
 
   ws.onopen = () => {
     S.wsRetry = 0;
+    // Tell the server this tab still holds a live publisher (survives brief reconnects).
     if (S.sessionId) sendPublishing();
   };
 
   ws.onmessage = (e) => {
     const s = JSON.parse(e.data);
-    S.force = !!s.forceFullscreen;
-    renderForceButton();
     el("viewerCount").textContent = `${s.viewers} ${s.viewers === 1 ? "viewer" : "viewers"}`;
-    if (S.stream) return;
+    if (S.stream) return; // local state is authoritative while this tab is broadcasting
     if (s.active) {
       setBadge("Another broadcast is still active. It will end shortly.", "warn");
       el("startBtn").disabled = true;
@@ -191,7 +171,7 @@ async function startBroadcast() {
         height: { ideal: 1080, max: 1080 },
         frameRate: { ideal: 30, max: 30 },
       },
-      audio: true,
+      audio: false,
     });
   } catch {
     showError("Screen selection was cancelled or blocked by the browser.");
@@ -201,42 +181,28 @@ async function startBroadcast() {
   el("startBtn").disabled = true;
   setBadge("Starting…", "warn");
 
-  const videoTrack = stream.getVideoTracks()[0];
-  videoTrack.contentHint = "detail";
-  videoTrack.onended = () => stopBroadcast();
+  const track = stream.getVideoTracks()[0];
+  track.contentHint = "detail"; // favor text sharpness over motion smoothness
 
-  const audioTrack = stream.getAudioTracks()[0] || null;
-  if (!audioTrack) {
-    showError("No sound is being shared. To include sound, start again and tick 'Share audio' in the picker.");
-  }
+  // If the teacher uses the browser's "Stop sharing" button, end the broadcast cleanly.
+  track.onended = () => stopBroadcast();
 
   let pc = null;
   try {
     pc = new RTCPeerConnection(RTC_CONFIG);
-    const videoTx = pc.addTransceiver(videoTrack, { direction: "sendonly", streams: [stream] });
-    const audioTx = audioTrack ? pc.addTransceiver(audioTrack, { direction: "sendonly", streams: [stream] }) : null;
-
+    const transceiver = pc.addTransceiver(track, { direction: "sendonly", streams: [stream] });
     await pc.setLocalDescription(await pc.createOffer());
     await waitForIce(pc);
 
     const pub = await api("/api/sfu/publish", {
       method: "POST",
-      body: {
-        code: S.code,
-        sdp: pc.localDescription.sdp,
-        mids: { video: videoTx.mid, audio: audioTx ? audioTx.mid : null },
-      },
+      body: { code: S.code, sdp: pc.localDescription.sdp, mid: transceiver.mid },
     });
     await pc.setRemoteDescription(pub.sessionDescription);
 
     await api("/api/broadcast/start", {
       method: "POST",
-      body: {
-        code: S.code,
-        sessionId: pub.sessionId,
-        trackName: pub.trackName,
-        audioTrackName: pub.audioTrackName ?? null,
-      },
+      body: { code: S.code, sessionId: pub.sessionId, trackName: pub.trackName },
     });
 
     S.pc = pc;
@@ -283,7 +249,7 @@ async function stopBroadcast() {
 el("startBtn").addEventListener("click", startBroadcast);
 el("stopBtn").addEventListener("click", stopBroadcast);
 
-// ---------- preview full screen (user-initiated) ----------
+// ---------- preview fullscreen (user-initiated) ----------
 
 el("fullscreenBtn").addEventListener("click", () => {
   if (document.fullscreenElement) document.exitFullscreen();
@@ -294,4 +260,5 @@ document.addEventListener("fullscreenchange", () => {
   el("fullscreenBtn").textContent = document.fullscreenElement ? "Exit full screen" : "Full screen";
 });
 
+// Ending the session when the page is closed is handled server-side by the publisher grace timer.
 init();

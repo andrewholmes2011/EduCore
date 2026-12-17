@@ -1,5 +1,4 @@
-// Student viewer. Viewers only watch. Nothing here sends input to the teacher's computer.
-// Forced full screen is a visible banner the student clicks; it does not block input.
+// Student viewer. Viewers only watch; nothing here sends input to the teacher's computer.
 
 const el = (id) => document.getElementById(id);
 
@@ -10,12 +9,8 @@ const S = {
   wsTimer: null,
   pingTimer: null,
   pc: null,
-  media: null,
   publisher: null,
   trackName: null,
-  audioTrackName: null,
-  force: false,
-  soundOn: false,
   resubTimer: null,
 };
 
@@ -36,11 +31,6 @@ function showScreen(name) {
 
 function showNotice(text) {
   el("notice").textContent = text || "";
-}
-
-function updateForceBanner() {
-  const show = S.force && !document.fullscreenElement;
-  el("forceBanner").classList.toggle("hidden", !show);
 }
 
 // ---------- joining ----------
@@ -84,6 +74,7 @@ function connect() {
   ws.onopen = () => {
     S.wsRetry = 0;
     setConn("Connected", "ok");
+    // Keep the connection alive through school network idle timeouts.
     S.pingTimer = setInterval(() => {
       if (ws.readyState === WebSocket.OPEN) ws.send("ping");
     }, 25000);
@@ -104,26 +95,22 @@ function connect() {
 }
 
 function handleState(s) {
-  S.force = !!s.forceFullscreen;
-  updateForceBanner();
-
   if (!s.active) {
     if (S.publisher) {
       tearDownPeer();
       S.publisher = null;
       S.trackName = null;
-      S.audioTrackName = null;
       showNotice("The teacher has ended the broadcast. You are back on the waiting screen.");
     }
     showScreen("waiting");
     return;
   }
 
+  // Already watching this publisher and the connection is healthy.
   if (s.sessionId === S.publisher && S.pc && S.pc.connectionState === "connected") return;
 
   S.publisher = s.sessionId;
   S.trackName = s.trackName;
-  S.audioTrackName = s.audioTrackName;
   showNotice("");
   subscribe();
 }
@@ -136,7 +123,6 @@ function tearDownPeer() {
     S.pc.close();
     S.pc = null;
   }
-  S.media = null;
   el("video").srcObject = null;
 }
 
@@ -152,18 +138,14 @@ async function subscribe() {
   tearDownPeer();
   const publisherSessionId = S.publisher;
   const trackName = S.trackName;
-  const audioTrackName = S.audioTrackName;
   showScreen("live");
   setLive("Connecting to teacher's screen…", "warn");
 
   const pc = new RTCPeerConnection(RTC_CONFIG);
   S.pc = pc;
-  S.media = new MediaStream();
-  el("video").srcObject = S.media;
-  el("video").muted = !S.soundOn;
 
   pc.ontrack = (e) => {
-    S.media.addTrack(e.track);
+    el("video").srcObject = e.streams[0] || new MediaStream([e.track]);
     setLive("Live", "live");
   };
 
@@ -183,7 +165,7 @@ async function subscribe() {
   try {
     const sub = await api("/api/sfu/subscribe", {
       method: "POST",
-      body: { code: S.code, publisherSessionId, trackName, audioTrackName },
+      body: { code: S.code, publisherSessionId, trackName },
     });
     await pc.setRemoteDescription(sub.sessionDescription);
     await pc.setLocalDescription(await pc.createAnswer());
@@ -199,32 +181,18 @@ async function subscribe() {
   }
 }
 
-// ---------- sound (browsers block audio until the student clicks) ----------
-
-el("soundBtn").addEventListener("click", async () => {
-  S.soundOn = !S.soundOn;
-  el("video").muted = !S.soundOn;
-  el("soundBtn").textContent = S.soundOn ? "Mute" : "Turn on sound";
-  if (S.soundOn) el("video").play().catch(() => {});
-});
-
-// ---------- full screen (always user-initiated; Escape still exits) ----------
-
-function enterFullScreen() {
-  const target = document.documentElement;
-  if (!document.fullscreenElement) target.requestFullscreen?.().catch(() => {});
-}
-
-el("forceEnterBtn").addEventListener("click", enterFullScreen);
+// ---------- fullscreen (user-initiated) ----------
 
 el("fsBtn").addEventListener("click", () => {
-  if (document.fullscreenElement) document.exitFullscreen();
-  else enterFullScreen();
+  if (document.fullscreenElement) {
+    document.exitFullscreen();
+  } else {
+    el("stage").requestFullscreen?.();
+  }
 });
 
 document.addEventListener("fullscreenchange", () => {
   el("fsBtn").textContent = document.fullscreenElement ? "Exit full screen" : "Full screen";
-  updateForceBanner();
 });
 
 // ---------- startup ----------

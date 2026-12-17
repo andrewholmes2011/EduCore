@@ -162,7 +162,9 @@ async function subscribe() {
   el("video").muted = !S.soundOn;
 
   pc.ontrack = (e) => {
-    if ("jitterBufferTarget" in e.receiver) e.receiver.jitterBufferTarget = 0; // ← NEW: play frames as they arrive
+    // Play frames as they arrive instead of buffering them to smooth out jitter.
+    // Lowest delay; on a poor connection the picture may stutter more.
+    if ("jitterBufferTarget" in e.receiver) e.receiver.jitterBufferTarget = 0;
     S.media.addTrack(e.track);
     setLive("Live", "live");
   };

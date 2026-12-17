@@ -201,8 +201,8 @@ async function startBroadcast() {
   try {
     stream = await navigator.mediaDevices.getDisplayMedia({
       video: {
-        width: { ideal: 1280, max: 1280 },
-        height: { ideal: 720, max: 720 },
+        width: { ideal: 1920, max: 1920 },
+        height: { ideal: 1080, max: 1080 },
         frameRate: { ideal: 30, max: 30 },
       },
       audio: true,
@@ -232,6 +232,10 @@ async function startBroadcast() {
 
     await pc.setLocalDescription(await pc.createOffer());
     await waitForIce(pc);
+
+    // Quality settings: sharp text and clear audio, with high send priority.
+    await applySenderSettings(videoTx, 8_000_000, "maintain-resolution");
+    if (audioTx) await applySenderSettings(audioTx, 128_000, "maintain-framerate");
 
     const pub = await api("/api/sfu/publish", {
       method: "POST",
@@ -275,6 +279,19 @@ async function startBroadcast() {
     setBadge("Not broadcasting", "idle");
     el("startBtn").disabled = !S.code;
   }
+}
+
+// Sets bitrate and send priority on one outgoing stream. Runs after negotiation,
+// when the browser has created the encoder parameters.
+async function applySenderSettings(transceiver, maxBitrate, degradation) {
+  const sender = transceiver.sender;
+  const params = sender.getParameters();
+  if (!params.encodings || params.encodings.length === 0) params.encodings = [{}];
+  params.encodings[0].maxBitrate = maxBitrate;
+  params.encodings[0].priority = "high";
+  params.encodings[0].networkPriority = "high";
+  params.degradationPreference = degradation;
+  await sender.setParameters(params).catch(() => {});
 }
 
 async function stopBroadcast() {

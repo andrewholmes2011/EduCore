@@ -162,6 +162,7 @@ async function subscribe() {
   el("video").muted = !S.soundOn;
 
   pc.ontrack = (e) => {
+    if ("jitterBufferTarget" in e.receiver) e.receiver.jitterBufferTarget = 0; // ← NEW: play frames as they arrive
     S.media.addTrack(e.track);
     setLive("Live", "live");
   };

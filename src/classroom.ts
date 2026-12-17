@@ -86,6 +86,7 @@ export class ClassroomRoom {
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    // Raw keepalive
     if (message === "ping") {
       ws.send("pong");
       return;
@@ -101,6 +102,13 @@ export class ClassroomRoom {
     }
 
     if (!msg) return;
+
+    // JSON keepalive — the client sends {"type":"ping"} and previously never
+    // got a reply, which drove an ~11s reconnect loop and killed broadcasts.
+    if (msg.type === "ping") {
+      ws.send(JSON.stringify({ type: "pong" }));
+      return;
+    }
 
     // ---- TeachControl relay ----
     if (typeof msg.type === "string" && msg.type.startsWith("teach:")) {
@@ -204,8 +212,7 @@ export class ClassroomRoom {
    * The old check required an attachment matching live.sessionId, which only
    * exists if the client sent a "publishing" frame on *that* socket. Every
    * reconnect produced a fresh socket with no attachment, so the 15s alarm
-   * fired and killed the broadcast mid-lesson. An open teacher socket while a
-   * broadcast is live is the publisher.
+   * fired and killed the broadcast mid-lesson.
    */
   async publisherConnected(exclude?: WebSocket): Promise<boolean> {
     const live: any = await this.ctx.storage.get("live");

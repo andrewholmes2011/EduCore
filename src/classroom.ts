@@ -1,28 +1,17 @@
-// One Durable Object per classroom code. It owns:
-//  - the active broadcast (publisher session + track name)
-//  - WebSocket fan-out so students never need to poll
-//  - viewer counts
-//  - an end-of-broadcast safety net if the teacher's publishing tab disappears
+// src/classroom.ts
 
-import type { Env } from "./types";
-
-type Role = "teacher" | "viewer";
-
-interface Live {
-  broadcastId: number;
-  sessionId: string;
-  trackName: string;
-}
-
-// If the publishing teacher tab disappears, wait this long (for reloads and brief network blips)
-// before ending the broadcast so students are never left on a dead stream.
 const PUBLISHER_GRACE_MS = 15_000;
 
+type Env = any; // swap for your real Env type if it is defined elsewhere
+
 export class ClassroomRoom {
-  constructor(
-    private readonly ctx: DurableObjectState,
-    private readonly env: Env,
-  ) {}
+  ctx: DurableObjectState;
+  env: Env;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    this.ctx = ctx;
+    this.env = env;
+  }
 
   async fetch(req: Request): Promise<Response> {
     const { pathname } = new URL(req.url);
@@ -31,7 +20,7 @@ export class ClassroomRoom {
     if (req.method === "GET" && pathname === "/state") return Response.json(await this.snapshot());
 
     if (req.method === "POST" && pathname === "/start") {
-      const body = (await req.json()) as Live;
+      const body = await req.json();
       await this.endBroadcast();
       await this.ctx.storage.put("live", body);
       await this.notify();
@@ -46,15 +35,29 @@ export class ClassroomRoom {
     return new Response("Not found", { status: 404 });
   }
 
-  private async connect(req: Request): Promise<Response> {
-    const role: Role = req.headers.get("X-Role") === "teacher" ? "teacher" : "viewer";
+  // ---------------------------------------------------------------- sockets
+
+  async connect(req: Request): Promise<Response> {
+    const url = new URL(req.url);
+    const role = req.headers.get("X-Role") || url.searchParams.get("role") || "viewer";
+    const device = req.headers.get("X-Device") || url.searchParams.get("device") || "";
+
     const pair = new WebSocketPair();
     const client = pair[0];
     const server = pair[1];
 
-    this.ctx.acceptWebSocket(server, [role]);
-    server.send(JSON.stringify(await this.snapshot()));
-    await this.notify(server);
+    const tags: string[] = [role];
+    if (role === "agent" && device) tags.push("device:" + device);
+
+    this.ctx.acceptWebSocket(server, tags);
+
+    try {
+      server.send(JSON.stringify(await this.snapshot()));
+    } catch {
+      // best effort
+    }
+
+    if (role !== "agent") await this.notify(server);
 
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -64,15 +67,26 @@ export class ClassroomRoom {
       ws.send("pong");
       return;
     }
-    // Only the teacher's publishing tab announces it still holds a live WebRTC publisher.
-    if (typeof message === "string" && this.ctx.getTags(ws).includes("teacher")) {
-      try {
-        const msg = JSON.parse(message) as { type?: string; sessionId?: unknown };
-        if (msg.type === "publishing" && typeof msg.sessionId === "string") {
-          ws.serializeAttachment({ publishing: msg.sessionId });
-        }
-      } catch {
-        // ignore malformed messages
+
+    if (typeof message !== "string") return;
+
+    let msg: any = null;
+    try {
+      msg = JSON.parse(message);
+    } catch {
+      msg = null;
+    }
+
+    // ---- TeachControl relay ----
+    if (msg && typeof msg.type === "string" && msg.type.startsWith("teach:")) {
+      this.handleTeach(ws, msg);
+      return;
+    }
+
+    // ---- existing publisher heartbeat ----
+    if (this.ctx.getTags(ws).includes("teacher")) {
+      if (msg && msg.type === "publishing" && typeof msg.sessionId === "string") {
+        ws.serializeAttachment({ publishing: msg.sessionId });
       }
     }
   }
@@ -85,13 +99,61 @@ export class ClassroomRoom {
     await this.handleGone(ws);
   }
 
+  // ---------------------------------------------------------------- teach relay
+
+  private handleTeach(ws: WebSocket, msg: any): void {
+    if (msg.type === "teach:hello") return;
+
+    const tags = this.ctx.getTags(ws);
+
+    // Teacher console -> host extension
+    if (tags.includes("teacher")) {
+      const deviceId = msg.deviceId ? String(msg.deviceId) : "";
+      const targets = deviceId ? this.ctx.getWebSockets("device:" + deviceId) : [];
+      const target = targets.find((s) => s.readyState === WebSocket.OPEN);
+
+      if (target) {
+        try {
+          target.send(JSON.stringify(msg));
+        } catch {
+          // dropped
+        }
+      } else {
+        try {
+          ws.send(JSON.stringify({
+            type: "teach:error",
+            deviceId: msg.deviceId,
+            message: "host not connected"
+          }));
+        } catch {
+          // dropped
+        }
+      }
+      return;
+    }
+
+    // Host extension -> every teacher console in the room
+    const payload = JSON.stringify(msg);
+    for (const t of this.ctx.getWebSockets("teacher")) {
+      if (t === ws) continue;
+      if (t.readyState !== WebSocket.OPEN) continue;
+      try {
+        t.send(payload);
+      } catch {
+        // dropped
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------- broadcast
+
   async alarm(): Promise<void> {
     if (!(await this.publisherConnected())) await this.endBroadcast();
   }
 
-  private async handleGone(ws: WebSocket): Promise<void> {
+  async handleGone(ws: WebSocket): Promise<void> {
     if (this.ctx.getTags(ws).includes("teacher")) {
-      const live = await this.ctx.storage.get<Live>("live");
+      const live = await this.ctx.storage.get("live");
       if (live && !(await this.publisherConnected(ws))) {
         await this.ctx.storage.setAlarm(Date.now() + PUBLISHER_GRACE_MS);
       }
@@ -100,47 +162,45 @@ export class ClassroomRoom {
     }
   }
 
-  private async publisherConnected(exclude?: WebSocket): Promise<boolean> {
-    const live = await this.ctx.storage.get<Live>("live");
+  async publisherConnected(exclude?: WebSocket): Promise<boolean> {
+    const live: any = await this.ctx.storage.get("live");
     if (!live) return false;
     return this.ctx.getWebSockets("teacher").some((ws) => {
       if (ws === exclude) return false;
-      const attachment = ws.deserializeAttachment() as { publishing?: string } | null;
+      const attachment: any = ws.deserializeAttachment();
       return attachment?.publishing === live.sessionId;
     });
   }
 
-  private async snapshot(exclude?: WebSocket) {
-    const live = await this.ctx.storage.get<Live>("live");
+  async snapshot(exclude?: WebSocket): Promise<any> {
+    const live: any = await this.ctx.storage.get("live");
     return {
       type: "state",
       active: !!live,
       sessionId: live?.sessionId ?? null,
       trackName: live?.trackName ?? null,
-      viewers: this.ctx.getWebSockets("viewer").filter((ws) => ws !== exclude).length,
+      viewers: this.ctx.getWebSockets("viewer").filter((ws) => ws !== exclude).length
     };
   }
 
-  private async notify(exclude?: WebSocket): Promise<void> {
+  async notify(exclude?: WebSocket): Promise<void> {
     const payload = JSON.stringify(await this.snapshot(exclude));
     for (const ws of this.ctx.getWebSockets()) {
       if (ws === exclude) continue;
       try {
         ws.send(payload);
       } catch {
-        // socket already closing; cleanup happens in webSocketClose
+        // dropped
       }
     }
   }
 
-  private async endBroadcast(): Promise<void> {
-    const live = await this.ctx.storage.get<Live>("live");
+  async endBroadcast(): Promise<void> {
+    const live: any = await this.ctx.storage.get("live");
     if (!live) return;
     await this.env.DB.prepare(
-      "UPDATE broadcasts SET status = 'ended', ended_at = datetime('now') WHERE id = ?",
-    )
-      .bind(live.broadcastId)
-      .run();
+      "UPDATE broadcasts SET status = 'ended', ended_at = datetime('now') WHERE id = ?"
+    ).bind(live.broadcastId).run();
     await this.ctx.storage.delete("live");
     await this.ctx.storage.deleteAlarm();
     await this.notify();

@@ -15,6 +15,11 @@
     </div>
   </header>
 
+  <div id="forceBanner" class="banner hidden" role="status">
+    <span>Your teacher has asked you to use full screen.</span>
+    <button id="forceEnterBtn" class="btn primary" type="button">Enter full screen</button>
+  </div>
+
   <main class="student-main">
     <section id="waitingView" class="waiting">
       <div class="pulse" aria-hidden="true"></div>
@@ -33,10 +38,13 @@
 
     <section id="liveView" class="hidden">
       <div id="stage" class="stage">
-        <video id="video" autoplay playsinline muted></video>
+        <video id="video" autoplay playsinline></video>
         <div class="stage-bar">
           <span id="liveBadge" class="badge warn">Connecting…</span>
-          <button id="fsBtn" class="btn ghost" type="button">Full screen</button>
+          <div class="row">
+            <button id="soundBtn" class="btn ghost" type="button">Turn on sound</button>
+            <button id="fsBtn" class="btn ghost" type="button">Full screen</button>
+          </div>
         </div>
       </div>
     </section>

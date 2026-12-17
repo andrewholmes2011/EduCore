@@ -1,7 +1,7 @@
 // One Durable Object per classroom code. It owns:
-//  - the active broadcast (publisher session + track name)
+//  - the active broadcast (publisher session, video track, optional audio track)
+//  - the teacher's "forced full screen" flag
 //  - WebSocket fan-out so students never need to poll
-//  - viewer counts
 //  - an end-of-broadcast safety net if the teacher's publishing tab disappears
 
 import type { Env } from "./types";
@@ -12,10 +12,9 @@ interface Live {
   broadcastId: number;
   sessionId: string;
   trackName: string;
+  audioTrackName: string | null;
 }
 
-// If the publishing teacher tab disappears, wait this long (for reloads and brief network blips)
-// before ending the broadcast so students are never left on a dead stream.
 const PUBLISHER_GRACE_MS = 15_000;
 
 export class ClassroomRoom {
@@ -33,13 +32,20 @@ export class ClassroomRoom {
     if (req.method === "POST" && pathname === "/start") {
       const body = (await req.json()) as Live;
       await this.endBroadcast();
-      await this.ctx.storage.put("live", body);
+      await this.ctx.storage.put("live", { ...body, audioTrackName: body.audioTrackName ?? null });
       await this.notify();
       return Response.json({ ok: true });
     }
 
     if (req.method === "POST" && pathname === "/stop") {
       await this.endBroadcast();
+      return Response.json({ ok: true });
+    }
+
+    if (req.method === "POST" && pathname === "/force") {
+      const body = (await req.json()) as { enabled: boolean };
+      await this.ctx.storage.put("force", !!body.enabled);
+      await this.notify();
       return Response.json({ ok: true });
     }
 
@@ -64,7 +70,6 @@ export class ClassroomRoom {
       ws.send("pong");
       return;
     }
-    // Only the teacher's publishing tab announces it still holds a live WebRTC publisher.
     if (typeof message === "string" && this.ctx.getTags(ws).includes("teacher")) {
       try {
         const msg = JSON.parse(message) as { type?: string; sessionId?: unknown };
@@ -112,11 +117,14 @@ export class ClassroomRoom {
 
   private async snapshot(exclude?: WebSocket) {
     const live = await this.ctx.storage.get<Live>("live");
+    const forceFullscreen = (await this.ctx.storage.get<boolean>("force")) ?? false;
     return {
       type: "state",
       active: !!live,
       sessionId: live?.sessionId ?? null,
       trackName: live?.trackName ?? null,
+      audioTrackName: live?.audioTrackName ?? null,
+      forceFullscreen,
       viewers: this.ctx.getWebSockets("viewer").filter((ws) => ws !== exclude).length,
     };
   }

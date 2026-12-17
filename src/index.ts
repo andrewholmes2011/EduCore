@@ -1,6 +1,6 @@
 import { ClassroomRoom } from "./classroom";
 import { signToken, verifyToken, verifyPassword } from "./auth";
-import { newSession, addTracks, renegotiate } from "./sfu";
+import { newSession, addTracks, renegotiate, SfuError } from "./sfu";
 import type { Env } from "./types";
 
 export { ClassroomRoom };
@@ -27,6 +27,19 @@ function json(data: unknown, status = 200, extra: Record<string, string> = {}): 
 
 function fail(message: string, status = 400): Response {
   return json({ error: message }, status);
+}
+
+/**
+ * Turns a Realtime SFU failure into a 502 that names the real cause
+ * (status + errorDescription) instead of collapsing into a bare 500.
+ * Anything that isn't an SfuError is rethrown to the top-level handler.
+ */
+function sfuFailure(err: unknown): Response {
+  if (err instanceof SfuError) {
+    console.error("SFU call failed", err.status, err.method, err.path, err.message);
+    return json({ error: err.message, sfuStatus: err.status }, 502);
+  }
+  throw err;
 }
 
 async function readJson<T>(req: Request): Promise<Partial<T> | null> {
@@ -155,13 +168,17 @@ async function handleApi(req: Request, env: Env, url: URL): Promise<Response> {
     if (!b || !CODE_RE.test(b.code ?? "") || !b.sdp || !b.mid) return fail("Invalid publish request");
     if (!(await ownedClassroom(env, t.id, b.code))) return fail("Classroom not found", 404);
 
-    const sessionId = await newSession(env);
     const trackName = `screen-${crypto.randomUUID().slice(0, 8)}`;
-    const res = await addTracks(env, sessionId, {
-      sessionDescription: { type: "offer", sdp: b.sdp },
-      tracks: [{ location: "local", trackName, mid: b.mid }],
-    });
-    return json({ sessionId, trackName, sessionDescription: res.sessionDescription });
+    try {
+      const sessionId = await newSession(env);
+      const res = await addTracks(env, sessionId, {
+        sessionDescription: { type: "offer", sdp: b.sdp },
+        tracks: [{ location: "local", trackName, mid: b.mid }],
+      });
+      return json({ sessionId, trackName, sessionDescription: res.sessionDescription });
+    } catch (err) {
+      return sfuFailure(err);
+    }
   }
 
   if (p === "/api/broadcast/start" && m === "POST") {
@@ -219,15 +236,19 @@ async function handleApi(req: Request, env: Env, url: URL): Promise<Response> {
       return fail("No matching active broadcast", 409);
     }
 
-    const sessionId = await newSession(env);
-    const res = await addTracks(env, sessionId, {
-      tracks: [{ location: "remote", sessionId: b.publisherSessionId, trackName: b.trackName }],
-    });
-    return json({
-      sessionId,
-      sessionDescription: res.sessionDescription,
-      requiresImmediateRenegotiation: res.requiresImmediateRenegotiation ?? false,
-    });
+    try {
+      const sessionId = await newSession(env);
+      const res = await addTracks(env, sessionId, {
+        tracks: [{ location: "remote", sessionId: b.publisherSessionId, trackName: b.trackName }],
+      });
+      return json({
+        sessionId,
+        sessionDescription: res.sessionDescription,
+        requiresImmediateRenegotiation: res.requiresImmediateRenegotiation ?? false,
+      });
+    } catch (err) {
+      return sfuFailure(err);
+    }
   }
 
   if (p === "/api/sfu/answer" && m === "POST") {
@@ -235,8 +256,12 @@ async function handleApi(req: Request, env: Env, url: URL): Promise<Response> {
     if (!b || !CODE_RE.test(b.code ?? "") || !SESSION_ID_RE.test(b.sessionId ?? "") || !b.sdp) {
       return fail("Invalid answer request");
     }
-    await renegotiate(env, b.sessionId!, { type: "answer", sdp: b.sdp });
-    return json({ ok: true });
+    try {
+      await renegotiate(env, b.sessionId!, { type: "answer", sdp: b.sdp });
+      return json({ ok: true });
+    } catch (err) {
+      return sfuFailure(err);
+    }
   }
 
   // Devices (teacher)
@@ -315,7 +340,7 @@ export default {
     } catch (err) {
       if (err instanceof Response) return err;
       console.error("Unhandled error", err);
-      return fail("Server error. Check the Worker logs.", 500);
+      return fail(err instanceof Error ? err.message : "Server error", 500);
     }
   },
 } satisfies ExportedHandler<Env>;

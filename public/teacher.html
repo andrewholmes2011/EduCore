@@ -1,79 +1,108 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Teacher Dashboard · Classroom Broadcast</title>
-  <link rel="stylesheet" href="/styles.css">
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>EduCore — Teacher</title>
+<style>
+  :root { --bg:#0f1115; --card:#171a21; --line:#262b36; --text:#e6e9ef; --muted:#8b93a7; --accent:#f6821f; --ok:#2ecc71; --bad:#e74c3c; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background:var(--bg); color:var(--text); }
+  .wrap { max-width: 880px; margin: 0 auto; padding: 24px 16px 64px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  h2 { font-size: 14px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 12px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 20px; margin-bottom: 16px; }
+  .hidden { display: none !important; }
+  label { display:block; font-size: 13px; color: var(--muted); margin: 12px 0 6px; }
+  input, select { width:100%; padding: 10px 12px; border-radius: 8px; border:1px solid var(--line); background:#0d0f13; color:var(--text); font: inherit; }
+  button { font: inherit; font-weight: 600; padding: 10px 16px; border-radius: 8px; border:1px solid var(--line); background:#222733; color:var(--text); cursor:pointer; }
+  button:hover:not(:disabled) { border-color:#3a4252; }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  button.primary { background: var(--accent); border-color: var(--accent); color:#111; }
+  button.danger { background: var(--bad); border-color: var(--bad); color:#fff; }
+  .row { display:flex; gap:12px; align-items:flex-end; flex-wrap:wrap; }
+  .row > * { flex: 1 1 180px; }
+  .pill { display:inline-flex; align-items:center; gap:8px; padding: 6px 12px; border-radius: 999px; background:#0d0f13; border:1px solid var(--line); font-size:13px; }
+  .dot { width:8px; height:8px; border-radius:50%; background: var(--muted); }
+  .dot.live { background: var(--ok); box-shadow: 0 0 0 3px rgba(46,204,113,.18); }
+  .banner { padding: 10px 14px; border-radius: 8px; background:#3a2a12; border:1px solid #6b4a15; color:#f0c98a; font-size:13px; margin-bottom:16px; }
+  .banner.error { background:#3a1616; border-color:#6b1f1f; color:#f0a0a0; }
+  table { width:100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align:left; padding: 8px 6px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight:500; font-size:12px; text-transform: uppercase; letter-spacing:.06em; }
+  #log { font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); max-height: 180px; overflow:auto; white-space: pre-wrap; }
+  .muted { color: var(--muted); font-size: 13px; }
+</style>
 </head>
-<body class="teacher">
-  <header class="topbar">
-    <div class="brand">Classroom Broadcast <span class="sub">Teacher</span></div>
-    <button id="logoutBtn" class="btn ghost hidden" type="button">Sign out</button>
-  </header>
+<body>
+<div class="wrap">
+  <h1>EduCore</h1>
+  <p class="muted" style="margin:0 0 20px">Teacher console</p>
 
-  <main>
-    <section id="loginView" class="card narrow hidden">
-      <h1>Teacher sign-in</h1>
-      <form id="loginForm" class="stack">
-        <label>Username <input id="username" autocomplete="username" required></label>
-        <label>Password <input id="password" type="password" autocomplete="current-password" required></label>
-        <button class="btn primary" type="submit">Sign in</button>
-        <p id="loginError" class="error" role="alert"></p>
-      </form>
-    </section>
+  <div id="banner" class="banner hidden"></div>
 
-    <section id="dashView" class="hidden">
-      <div class="grid">
-        <div class="card">
-          <h2>Classroom</h2>
-          <label>Select classroom
-            <select id="classSelect"></select>
-          </label>
-          <div class="create-row">
-            <input id="newClassName" placeholder="New classroom name" maxlength="80">
-            <button id="createBtn" class="btn" type="button">Create</button>
-          </div>
-          <div class="code-box">
-            <span>Student access code</span>
-            <strong id="accessCode">—</strong>
-          </div>
-          <div class="actions">
-            <button id="deleteBtn" class="btn danger" type="button" disabled>Delete classroom</button>
-          </div>
+  <!-- Login -->
+  <section id="login-view" class="card hidden">
+    <h2>Sign in</h2>
+    <form id="login-form">
+      <label for="username">Username</label>
+      <input id="username" name="username" autocomplete="username" required />
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required />
+      <div style="margin-top:16px"><button class="primary" type="submit">Sign in</button></div>
+    </form>
+  </section>
+
+  <!-- App -->
+  <section id="app-view" class="hidden">
+    <div class="card">
+      <h2>Classroom</h2>
+      <div class="row">
+        <div>
+          <label for="classroom-select">Your classrooms</label>
+          <select id="classroom-select"></select>
         </div>
-
-        <div class="card">
-          <h2>Broadcast</h2>
-          <div class="status-row">
-            <span id="statusBadge" class="badge idle">Not broadcasting</span>
-            <span id="viewerCount" class="viewers">0 viewers</span>
-          </div>
-          <div class="actions">
-            <button id="startBtn" class="btn primary" type="button" disabled>Start screen sharing</button>
-            <button id="stopBtn" class="btn danger" type="button" disabled>End broadcast</button>
-          </div>
-          <div class="actions">
-            <button id="forceBtn" class="btn ghost" type="button" disabled>Enable Forced Screen</button>
-          </div>
-          <p class="hint">Pick your entire screen, a window, or a browser tab. To include sound, tick "Share audio" in the picker (entire screen or a tab). Browsers require HTTPS.</p>
-          <p id="errorBox" class="error" role="alert"></p>
+        <div>
+          <label for="new-classroom">Create a classroom</label>
+          <input id="new-classroom" placeholder="e.g. Period 3 — Biology" maxlength="80" />
+        </div>
+        <div style="flex:0 0 auto">
+          <button id="create-classroom">Create</button>
         </div>
       </div>
+    </div>
 
-      <div class="card">
-        <div class="preview-head">
-          <h2>Preview</h2>
-          <button id="fullscreenBtn" class="btn ghost" type="button">Full screen</button>
+    <div class="card">
+      <h2>Screen sharing</h2>
+      <div class="row" style="align-items:center">
+        <div style="flex:0 0 auto">
+          <span class="pill"><span id="live-dot" class="dot"></span><span id="live-label">Not sharing</span></span>
         </div>
-        <div id="previewStage" class="stage">
-          <video id="preview" autoplay muted playsinline></video>
+        <div style="flex:0 0 auto">
+          <span class="pill"><span id="viewer-count">0</span> viewers</span>
+        </div>
+        <div style="flex:1 1 auto; text-align:right">
+          <button id="share-toggle" class="primary" disabled>Start screen sharing</button>
         </div>
       </div>
-    </section>
-  </main>
+      <p class="muted" id="share-hint" style="margin:12px 0 0">Select a classroom to begin.</p>
+    </div>
 
-  <script src="/common.js"></script>
-  <script src="/teacher.js"></script>
+    <div class="card">
+      <h2>Devices</h2>
+      <table>
+        <thead><tr><th>Name</th><th>IP</th><th>Last seen</th><th>Excluded</th></tr></thead>
+        <tbody id="device-rows"><tr><td colspan="4" class="muted">No devices registered.</td></tr></tbody>
+      </table>
+    </div>
+
+    <div class="card">
+      <h2>Activity</h2>
+      <div id="log"></div>
+    </div>
+  </section>
+</div>
+
+<script src="/teacher.js" type="module"></script>
 </body>
 </html>

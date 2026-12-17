@@ -238,6 +238,7 @@ async function startBroadcast() {
       body: {
         code: S.code,
         sdp: pc.localDescription.sdp,
+        mid: videoTx.mid,
         mids: { video: videoTx.mid, audio: audioTx ? audioTx.mid : null },
       },
     });

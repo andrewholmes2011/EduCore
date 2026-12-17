@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Manage Teachers · Classroom Broadcast</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body class="teacher">
+  <header class="topbar">
+    <div class="brand">Classroom Broadcast <span class="sub">Manage teachers</span></div>
+    <a href="/teacher" class="btn ghost">Back to dashboard</a>
+  </header>
+
+  <main>
+    <section id="msgView" class="card narrow hidden">
+      <h1 id="msgTitle"></h1>
+      <p id="msgText" class="hint"></p>
+    </section>
+
+    <section id="adminView" class="hidden">
+      <div class="grid">
+        <div class="card">
+          <h2>Add a teacher</h2>
+          <form id="addForm" class="stack">
+            <label>Username
+              <input id="newUsername" autocomplete="off" placeholder="andrew.holmes" maxlength="40" required>
+            </label>
+            <label>Temporary password (at least 12 characters)
+              <input id="newPassword" type="password" autocomplete="new-password" minlength="12" required>
+            </label>
+            <button class="btn primary" type="submit">Add teacher</button>
+            <p id="addError" class="error" role="alert"></p>
+            <p id="addOk" class="notice" role="status"></p>
+          </form>
+          <p class="hint">Give the new teacher the password privately. They can sign in at /teacher with their username.</p>
+        </div>
+
+        <div class="card">
+          <h2>Teacher accounts</h2>
+          <ul id="teacherList" class="plain-list"></ul>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/common.js"></script>
+  <script src="/teachadd.js"></script>
+</body>
+</html>

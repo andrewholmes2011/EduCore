@@ -155,3 +155,8 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1p
   color: var(--text);
 }
 .stage-bar .row { gap: 0.5rem; }
+
+
+.plain-list { list-style: none; padding: 0; margin: 0; }
+.plain-list li { padding: 0.5rem 0; border-bottom: 1px solid var(--border); }
+a.btn { text-decoration: none; display: inline-block; }

@@ -23,7 +23,7 @@
   },
   "migrations": [{ "tag": "v1", "new_classes": ["ClassroomRoom"] }],
   "vars": {
-    "SFU_APP_ID": "9ae1561d2d959373cb5b9f90bd27c219",
+    "SFU_APP_ID": "ab4e09bc4921041006b1b1005dde51ab",
     "EXCLUDED_IPS": "10.224.168.7"
   },
   "observability": {

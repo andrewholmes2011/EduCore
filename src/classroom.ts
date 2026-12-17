@@ -1,5 +1,6 @@
 // src/classroom.ts
 
+/** How long a broadcast survives after the last teacher socket disappears. */
 const PUBLISHER_GRACE_MS = 15_000;
 
 type Env = any; // swap for your real Env type if it is defined elsewhere
@@ -20,9 +21,17 @@ export class ClassroomRoom {
     if (req.method === "GET" && pathname === "/state") return Response.json(await this.snapshot());
 
     if (req.method === "POST" && pathname === "/start") {
-      const body = await req.json();
-      await this.endBroadcast();
+      const body: any = await req.json();
+      if (!body?.sessionId || !body?.trackName) {
+        return Response.json({ error: "sessionId and trackName are required" }, { status: 400 });
+      }
+
+      // Tear down any previous broadcast silently so viewers don't flicker
+      // to "inactive" between the two notify() calls.
+      await this.endBroadcast(true);
       await this.ctx.storage.put("live", body);
+      await this.ctx.storage.deleteAlarm();
+      this.markPublishing(body.sessionId);
       await this.notify();
       return Response.json({ ok: true });
     }
@@ -51,8 +60,22 @@ export class ClassroomRoom {
 
     this.ctx.acceptWebSocket(server, tags);
 
+    // A teacher socket that connects while a broadcast is live is the publisher,
+    // even if the client never re-announces it after a reconnect.
+    if (role === "teacher") {
+      const live: any = await this.ctx.storage.get("live");
+      if (live?.sessionId) {
+        try {
+          server.serializeAttachment({ publishing: live.sessionId });
+        } catch {
+          // best effort
+        }
+        await this.ctx.storage.deleteAlarm();
+      }
+    }
+
     try {
-      server.send(JSON.stringify(await this.snapshot()));
+      server.send(JSON.stringify(await this.snapshot(server)));
     } catch {
       // best effort
     }
@@ -77,25 +100,28 @@ export class ClassroomRoom {
       msg = null;
     }
 
+    if (!msg) return;
+
     // ---- TeachControl relay ----
-    if (msg && typeof msg.type === "string" && msg.type.startsWith("teach:")) {
+    if (typeof msg.type === "string" && msg.type.startsWith("teach:")) {
       this.handleTeach(ws, msg);
       return;
     }
 
-    // ---- existing publisher heartbeat ----
-    if (this.ctx.getTags(ws).includes("teacher")) {
-      if (msg && msg.type === "publishing" && typeof msg.sessionId === "string") {
-        ws.serializeAttachment({ publishing: msg.sessionId });
-      }
+    // ---- publisher heartbeat ----
+    if (msg.type === "publishing" && typeof msg.sessionId === "string") {
+      if (!this.ctx.getTags(ws).includes("teacher")) return;
+      ws.serializeAttachment({ publishing: msg.sessionId });
+      // The publisher is back; cancel any pending teardown.
+      await this.ctx.storage.deleteAlarm();
     }
   }
 
-  async webSocketClose(ws: WebSocket): Promise<void> {
+  async webSocketClose(ws: WebSocket, _code: number, _reason: string, _wasClean: boolean): Promise<void> {
     await this.handleGone(ws);
   }
 
-  async webSocketError(ws: WebSocket): Promise<void> {
+  async webSocketError(ws: WebSocket, _error: unknown): Promise<void> {
     await this.handleGone(ws);
   }
 
@@ -148,28 +174,61 @@ export class ClassroomRoom {
   // ---------------------------------------------------------------- broadcast
 
   async alarm(): Promise<void> {
-    if (!(await this.publisherConnected())) await this.endBroadcast();
+    const live: any = await this.ctx.storage.get("live");
+    if (!live) {
+      await this.ctx.storage.deleteAlarm();
+      return;
+    }
+    // Someone reconnected during the grace window — keep the broadcast up.
+    if (await this.publisherConnected()) {
+      await this.ctx.storage.deleteAlarm();
+      return;
+    }
+    await this.endBroadcast();
   }
 
   async handleGone(ws: WebSocket): Promise<void> {
     if (this.ctx.getTags(ws).includes("teacher")) {
-      const live = await this.ctx.storage.get("live");
+      const live: any = await this.ctx.storage.get("live");
       if (live && !(await this.publisherConnected(ws))) {
         await this.ctx.storage.setAlarm(Date.now() + PUBLISHER_GRACE_MS);
       }
-    } else {
-      await this.notify();
+      return;
     }
+    await this.notify();
   }
 
+  /**
+   * True when a teacher socket other than `exclude` is still connected.
+   *
+   * The old check required an attachment matching live.sessionId, which only
+   * exists if the client sent a "publishing" frame on *that* socket. Every
+   * reconnect produced a fresh socket with no attachment, so the 15s alarm
+   * fired and killed the broadcast mid-lesson. An open teacher socket while a
+   * broadcast is live is the publisher.
+   */
   async publisherConnected(exclude?: WebSocket): Promise<boolean> {
     const live: any = await this.ctx.storage.get("live");
     if (!live) return false;
+
     return this.ctx.getWebSockets("teacher").some((ws) => {
       if (ws === exclude) return false;
+      if (ws.readyState !== WebSocket.OPEN) return false;
       const attachment: any = ws.deserializeAttachment();
-      return attachment?.publishing === live.sessionId;
+      return !attachment?.publishing || attachment.publishing === live.sessionId;
     });
+  }
+
+  /** Stamp every connected teacher socket as the publisher for this session. */
+  private markPublishing(sessionId: string): void {
+    for (const ws of this.ctx.getWebSockets("teacher")) {
+      if (ws.readyState !== WebSocket.OPEN) continue;
+      try {
+        ws.serializeAttachment({ publishing: sessionId });
+      } catch {
+        // socket went away mid-iteration
+      }
+    }
   }
 
   async snapshot(exclude?: WebSocket): Promise<any> {
@@ -187,6 +246,7 @@ export class ClassroomRoom {
     const payload = JSON.stringify(await this.snapshot(exclude));
     for (const ws of this.ctx.getWebSockets()) {
       if (ws === exclude) continue;
+      if (ws.readyState !== WebSocket.OPEN) continue;
       try {
         ws.send(payload);
       } catch {
@@ -195,14 +255,23 @@ export class ClassroomRoom {
     }
   }
 
-  async endBroadcast(): Promise<void> {
+  async endBroadcast(silent = false): Promise<void> {
     const live: any = await this.ctx.storage.get("live");
     if (!live) return;
-    await this.env.DB.prepare(
-      "UPDATE broadcasts SET status = 'ended', ended_at = datetime('now') WHERE id = ?"
-    ).bind(live.broadcastId).run();
+
+    if (live.broadcastId != null) {
+      try {
+        await this.env.DB.prepare(
+          "UPDATE broadcasts SET status = 'ended', ended_at = datetime('now') WHERE id = ?"
+        ).bind(live.broadcastId).run();
+      } catch (err) {
+        // Never let a DB hiccup leave the room stuck in "live".
+        console.error("endBroadcast: failed to close broadcast row", err);
+      }
+    }
+
     await this.ctx.storage.delete("live");
     await this.ctx.storage.deleteAlarm();
-    await this.notify();
+    if (!silent) await this.notify();
   }
 }

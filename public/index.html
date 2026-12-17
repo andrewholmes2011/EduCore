@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Classroom Broadcast</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body class="student">
+  <header class="topbar">
+    <div class="brand">Classroom Broadcast</div>
+    <div class="conn">
+      <span id="classLabel" class="muted"></span>
+      <span id="connBadge" class="badge idle">Starting…</span>
+    </div>
+  </header>
+
+  <div id="forceBanner" class="banner hidden" role="status">
+    <span>Your teacher has asked you to use full screen.</span>
+    <button id="forceEnterBtn" class="btn primary" type="button">Enter full screen</button>
+  </div>
+
+  <main class="student-main">
+    <section id="waitingView" class="waiting">
+      <div class="pulse" aria-hidden="true"></div>
+      <h1>Waiting for teacher to start screen sharing</h1>
+      <p id="notice" class="notice" role="status"></p>
+
+      <form id="joinForm" class="join">
+        <label for="codeInput">Classroom code</label>
+        <div class="row">
+          <input id="codeInput" maxlength="6" autocomplete="off" spellcheck="false" placeholder="ABC123">
+          <button class="btn primary" type="submit">Join</button>
+        </div>
+        <p id="joinError" class="error" role="alert"></p>
+      </form>
+    </section>
+
+    <section id="liveView" class="hidden">
+      <div id="stage" class="stage">
+        <video id="video" autoplay playsinline></video>
+        <div class="stage-bar">
+          <span id="liveBadge" class="badge warn">Connecting…</span>
+          <div class="row">
+            <button id="soundBtn" class="btn ghost" type="button">Turn on sound</button>
+            <button id="fsBtn" class="btn ghost" type="button">Full screen</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/common.js"></script>
+  <script src="/student.js"></script>
+</body>
+</html>

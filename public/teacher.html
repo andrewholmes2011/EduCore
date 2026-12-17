@@ -4,40 +4,17 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>EduCore — Teacher</title>
-<style>
-  :root { --bg:#0f1115; --card:#171a21; --line:#262b36; --text:#e6e9ef; --muted:#8b93a7; --accent:#f6821f; --ok:#2ecc71; --bad:#e74c3c; }
-  * { box-sizing: border-box; }
-  body { margin:0; font:15px/1.5 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background:var(--bg); color:var(--text); }
-  .wrap { max-width: 880px; margin: 0 auto; padding: 24px 16px 64px; }
-  h1 { font-size: 20px; margin: 0 0 4px; }
-  h2 { font-size: 14px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 12px; }
-  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 20px; margin-bottom: 16px; }
-  .hidden { display: none !important; }
-  label { display:block; font-size: 13px; color: var(--muted); margin: 12px 0 6px; }
-  input, select { width:100%; padding: 10px 12px; border-radius: 8px; border:1px solid var(--line); background:#0d0f13; color:var(--text); font: inherit; }
-  button { font: inherit; font-weight: 600; padding: 10px 16px; border-radius: 8px; border:1px solid var(--line); background:#222733; color:var(--text); cursor:pointer; }
-  button:hover:not(:disabled) { border-color:#3a4252; }
-  button:disabled { opacity:.5; cursor:not-allowed; }
-  button.primary { background: var(--accent); border-color: var(--accent); color:#111; }
-  button.danger { background: var(--bad); border-color: var(--bad); color:#fff; }
-  .row { display:flex; gap:12px; align-items:flex-end; flex-wrap:wrap; }
-  .row > * { flex: 1 1 180px; }
-  .pill { display:inline-flex; align-items:center; gap:8px; padding: 6px 12px; border-radius: 999px; background:#0d0f13; border:1px solid var(--line); font-size:13px; }
-  .dot { width:8px; height:8px; border-radius:50%; background: var(--muted); }
-  .dot.live { background: var(--ok); box-shadow: 0 0 0 3px rgba(46,204,113,.18); }
-  .banner { padding: 10px 14px; border-radius: 8px; background:#3a2a12; border:1px solid #6b4a15; color:#f0c98a; font-size:13px; margin-bottom:16px; }
-  .banner.error { background:#3a1616; border-color:#6b1f1f; color:#f0a0a0; }
-  table { width:100%; border-collapse: collapse; font-size: 14px; }
-  th, td { text-align:left; padding: 8px 6px; border-bottom: 1px solid var(--line); }
-  th { color: var(--muted); font-weight:500; font-size:12px; text-transform: uppercase; letter-spacing:.06em; }
-  #log { font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); max-height: 180px; overflow:auto; white-space: pre-wrap; }
-  .muted { color: var(--muted); font-size: 13px; }
-</style>
+<link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
 <div class="wrap">
-  <h1>EduCore</h1>
-  <p class="muted" style="margin:0 0 20px">Teacher console</p>
+  <header class="page">
+    <div>
+      <h1>EduCore</h1>
+      <p class="sub">Teacher console</p>
+    </div>
+    <div id="who" class="muted"></div>
+  </header>
 
   <div id="banner" class="banner hidden"></div>
 
@@ -58,16 +35,19 @@
     <div class="card">
       <h2>Classroom</h2>
       <div class="row">
-        <div>
+        <div class="grow">
           <label for="classroom-select">Your classrooms</label>
           <select id="classroom-select"></select>
         </div>
-        <div>
+        <div class="grow">
           <label for="new-classroom">Create a classroom</label>
           <input id="new-classroom" placeholder="e.g. Period 3 — Biology" maxlength="80" />
         </div>
-        <div style="flex:0 0 auto">
+        <div class="fixed">
           <button id="create-classroom">Create</button>
+        </div>
+        <div class="fixed">
+          <button id="delete-classroom" class="danger">Delete</button>
         </div>
       </div>
     </div>
@@ -75,13 +55,16 @@
     <div class="card">
       <h2>Screen sharing</h2>
       <div class="row" style="align-items:center">
-        <div style="flex:0 0 auto">
+        <div class="fixed">
           <span class="pill"><span id="live-dot" class="dot"></span><span id="live-label">Not sharing</span></span>
         </div>
-        <div style="flex:0 0 auto">
+        <div class="fixed">
           <span class="pill"><span id="viewer-count">0</span> viewers</span>
         </div>
-        <div style="flex:1 1 auto; text-align:right">
+        <div class="fixed">
+          <span class="pill"><span id="audio-label">Audio off</span></span>
+        </div>
+        <div class="grow" style="text-align:right">
           <button id="share-toggle" class="primary" disabled>Start screen sharing</button>
         </div>
       </div>
@@ -91,18 +74,18 @@
     <div class="card">
       <h2>Devices</h2>
       <table>
-        <thead><tr><th>Name</th><th>IP</th><th>Last seen</th><th>Excluded</th></tr></thead>
+        <thead><tr><th>Name</th><th>IP</th><th>Last seen</th><th>Access</th></tr></thead>
         <tbody id="device-rows"><tr><td colspan="4" class="muted">No devices registered.</td></tr></tbody>
       </table>
     </div>
 
     <div class="card">
       <h2>Activity</h2>
-      <div id="log"></div>
+      <div id="log" class="log"></div>
     </div>
   </section>
 </div>
 
-<script src="/teacher.js" type="module"></script>
+<script type="module" src="/teacher.js"></script>
 </body>
 </html>

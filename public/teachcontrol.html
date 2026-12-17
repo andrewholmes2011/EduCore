@@ -1,640 +1,139 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#14181d">
-<title>TeachControl</title>
-<style>
-  :root{
-    --bg:#0b0d10; --panel:#14181d; --line:#242b33; --fg:#e6edf3; --dim:#8b97a5;
-    --accent:#f6821f; --ok:#3fb950; --bad:#f85149;
-  }
-  *{box-sizing:border-box}
-  html,body{height:100%;margin:0}
-  body{
-    background:var(--bg); color:var(--fg);
-    font:14px/1.45 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
-    display:flex; flex-direction:column; overflow:hidden;
-    -webkit-text-size-adjust:100%;
-  }
-  header{
-    display:flex; gap:8px; align-items:center; flex-wrap:wrap;
-    padding:10px 12px; background:var(--panel); border-bottom:1px solid var(--line);
-    padding-top:calc(10px + env(safe-area-inset-top));
-  }
-  header .brand{font-weight:600; letter-spacing:.2px; margin-right:6px; white-space:nowrap}
-  header .brand span{color:var(--accent)}
-  select,input,button{
-    font:inherit; color:var(--fg); background:#1b2027;
-    border:1px solid var(--line); border-radius:7px; padding:6px 9px; outline:none;
-  }
-  select:focus,input:focus{border-color:var(--accent)}
-  button{cursor:pointer; -webkit-tap-highlight-color:transparent}
-  button:hover{background:#232a33}
-  button:disabled{opacity:.45; cursor:not-allowed}
-  button.primary{background:var(--accent); border-color:var(--accent); color:#12161a; font-weight:600}
-  button.primary:hover{filter:brightness(1.08)}
-  button.on{background:var(--ok); border-color:var(--ok); color:#0b0d10; font-weight:600}
-  .spacer{flex:1}
-  .dot{width:8px;height:8px;border-radius:50%;background:var(--bad);display:inline-block;margin-right:6px}
-  .dot.live{background:var(--ok)}
-  main{flex:1; display:flex; min-height:0}
-  aside{
-    width:300px; flex:0 0 300px; background:var(--panel); border-right:1px solid var(--line);
-    display:flex; flex-direction:column; min-height:0;
-  }
-  aside section{padding:10px 12px; border-bottom:1px solid var(--line)}
-  aside h3{margin:0 0 8px; font-size:11px; text-transform:uppercase; letter-spacing:.08em; color:var(--dim); font-weight:600}
-  .list{display:flex; flex-direction:column; gap:4px; max-height:150px; overflow:auto}
-  .item{
-    display:flex; align-items:center; gap:8px; padding:8px 9px; border-radius:7px;
-    border:1px solid transparent; cursor:pointer; font-size:13px;
-  }
-  .item:hover{background:#1b2027}
-  .item.sel{background:#1f2731; border-color:var(--accent)}
-  .item .name{flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
-  .item .meta{color:var(--dim); font-size:11px; white-space:nowrap}
-  .row{display:flex; gap:6px}
-  .row > *{flex:1; min-width:0}
-  .quickkeys{display:grid; grid-template-columns:repeat(4,1fr); gap:6px; margin-top:8px}
-  .quickkeys button{padding:8px 4px; font-size:12px}
-  #log{
-    flex:1; overflow:auto; padding:8px 12px; font:11.5px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;
-    color:var(--dim); min-height:0;
-  }
-  #log div{white-space:pre-wrap; word-break:break-word}
-  #log .err{color:var(--bad)}
-  #log .ok{color:var(--ok)}
-  #stage{flex:1; display:flex; align-items:center; justify-content:center; padding:12px; min-width:0; position:relative}
-  #screen{position:relative; width:100%; height:100%; display:flex; align-items:center; justify-content:center}
-  #remote{max-width:100%; max-height:100%; background:#000; border-radius:8px; display:block}
-  #overlay{position:absolute; inset:0; cursor:crosshair; touch-action:none}
-  #overlay.off{cursor:default; pointer-events:none}
-  #placeholder{
-    position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
-    color:var(--dim); font-size:13px; text-align:center; padding:24px; pointer-events:none;
-  }
-  #placeholder.hide{display:none}
-  #badge{
-    position:absolute; top:18px; left:18px; padding:4px 9px; border-radius:99px;
-    background:rgba(248,81,73,.15); border:1px solid var(--bad); color:var(--bad);
-    font-size:11px; font-weight:600; letter-spacing:.04em; pointer-events:none;
-  }
-  #badge.hide{display:none}
-  #badge.live{background:rgba(63,185,80,.15); border-color:var(--ok); color:var(--ok)}
-  @media (max-width:820px){
-    main{flex-direction:column}
-    aside{width:auto; flex:0 0 auto; max-height:44vh; border-right:none; border-bottom:1px solid var(--line); overflow:auto}
-    #log{max-height:80px; flex:0 0 auto}
-    #stage{padding:6px}
-  }
-</style>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>EduCore — TeachControl agent</title>
+<link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
+<div class="wrap">
+  <header class="page">
+    <div>
+      <h1>EduCore</h1>
+      <p class="sub">TeachControl — device agent</p>
+    </div>
+    <div>
+      <span class="pill"><span id="status-dot" class="dot"></span><span id="status-label">Disconnected</span></span>
+    </div>
+  </header>
 
-<header>
-  <div class="brand">Teach<span>Control</span></div>
-  <select id="classroomSel" title="Room"></select>
-  <button id="connectBtn" class="primary">Connect</button>
-  <span id="connState"><span class="dot"></span>offline</span>
-  <div class="spacer"></div>
-  <button id="attachBtn" disabled>Attach control</button>
-  <button id="kbBtn" disabled>Keyboard: off</button>
-  <button id="fsBtn" disabled>Fullscreen</button>
-</header>
+  <div id="banner" class="banner hidden"></div>
 
-<main>
-  <aside>
-    <section>
-      <h3>Host computers</h3>
-      <div id="deviceList" class="list"><div style="color:var(--dim)">Connect to load hosts</div></div>
-    </section>
-
-    <section>
-      <h3>Open tabs on host</h3>
-      <div id="tabList" class="list"><div style="color:var(--dim)">Attach to list tabs</div></div>
-    </section>
-
-    <section>
-      <h3>Navigate host tab</h3>
-      <div class="row">
-        <input id="navInput" placeholder="https://example.com" disabled>
-        <button id="navBtn" style="flex:0 0 auto" disabled>Go</button>
+  <section class="card">
+    <h2>Connection</h2>
+    <div class="row">
+      <div class="grow">
+        <label for="code">Classroom code</label>
+        <input id="code" class="code" placeholder="ABC234" maxlength="6" autocomplete="off" spellcheck="false" />
       </div>
-    </section>
-
-    <section>
-      <h3>Type into host</h3>
-      <div class="row">
-        <input id="textInput" placeholder="Text to type…" disabled>
-        <button id="textBtn" style="flex:0 0 auto" disabled>Type</button>
+      <div class="grow">
+        <label for="device">Device id</label>
+        <input id="device" placeholder="lab-pc-01" maxlength="64" autocomplete="off" spellcheck="false" />
       </div>
-      <div class="quickkeys">
-        <button data-key="Enter" disabled>Enter</button>
-        <button data-key="Backspace" disabled>Bksp</button>
-        <button data-key="Tab" disabled>Tab</button>
-        <button data-key="Escape" disabled>Esc</button>
+      <div class="fixed">
+        <button id="connect-btn" class="primary">Connect</button>
       </div>
-    </section>
-
-    <div id="log"></div>
-  </aside>
-
-  <section id="stage">
-    <div id="screen">
-      <video id="remote" autoplay playsinline muted></video>
-      <div id="overlay" class="off"></div>
-      <div id="badge" class="hide">CONTROL ACTIVE</div>
-      <div id="placeholder">
-        Pick a host computer, then press <strong>Attach control</strong>.<br>
-        The host must have the TeachControl Host extension running.
+      <div class="fixed">
+        <button id="disconnect-btn" class="ghost" disabled>Disconnect</button>
       </div>
     </div>
+    <p class="muted" style="margin:12px 0 0">
+      This page is the host agent. It receives commands from the teacher console for this device id.
+    </p>
   </section>
-</main>
 
-<script>
-(() => {
-  "use strict";
+  <section class="card">
+    <h2>Activity</h2>
+    <div id="log" class="log"></div>
+  </section>
+</div>
 
-  const $ = (s) => document.querySelector(s);
-  const video = $("#remote");
-  const overlay = $("#overlay");
-  const logEl = $("#log");
+<script type="module">
+import { $, makeBanner, makeLogger, connectSocket, CODE_RE } from "/common.js";
 
-  const state = {
-    me: null,
-    rooms: [],
-    room: null,
-    deviceId: null,
-    ws: null,
-    pc: null,
-    attached: false,
-    kb: false,
-    tabs: [],
-    ice: [],
-    retry: 0,
-    retryTimer: null,
-    manualClose: false,
-  };
+const banner = makeBanner($("#banner"));
+const log = makeLogger($("#log"));
 
-  // ------------------------------------------------------------ helpers
+let socket = null;
 
-  function log(msg, cls) {
-    const d = document.createElement("div");
-    if (cls) d.className = cls;
-    d.textContent = `[${new Date().toLocaleTimeString()}] ${msg}`;
-    logEl.appendChild(d);
-    logEl.scrollTop = logEl.scrollHeight;
-    while (logEl.childElementCount > 400) logEl.firstElementChild.remove();
+const savedCode = localStorage.getItem("educore.agent.code") ?? "";
+const savedDevice = localStorage.getItem("educore.agent.device") ?? "";
+if (savedCode) $("#code").value = savedCode;
+if (savedDevice) $("#device").value = savedDevice;
+
+function setStatus(connected) {
+  $("#status-dot").classList.toggle("live", connected);
+  $("#status-label").textContent = connected ? "Connected" : "Disconnected";
+  $("#connect-btn").disabled = connected;
+  $("#disconnect-btn").disabled = !connected;
+}
+
+function connect() {
+  const code = $("#code").value.trim().toUpperCase();
+  const device = $("#device").value.trim();
+
+  if (!CODE_RE.test(code)) {
+    banner("That code doesn't look right — it should be six characters.", true);
+    return;
+  }
+  if (!/^[\w-]{1,64}$/.test(device)) {
+    banner("Device id must be 1–64 characters: letters, numbers, dash or underscore.", true);
+    return;
   }
 
-  async function api(path, opts) {
-    try {
-      const r = await fetch(path, { credentials: "same-origin", ...opts });
-      if (!r.ok) return null;
-      const j = await r.json().catch(() => null);
-      if (!j) return null;
-      return j.result !== undefined ? j.result : j;
-    } catch {
-      return null;
-    }
-  }
+  banner(null);
+  localStorage.setItem("educore.agent.code", code);
+  localStorage.setItem("educore.agent.device", device);
 
-  function send(obj) {
-    if (state.ws && state.ws.readyState === WebSocket.OPEN) {
-      state.ws.send(JSON.stringify(obj));
-      return true;
-    }
-    return false;
-  }
+  const path = `/api/classroom/${code}/ws?role=agent&device=${encodeURIComponent(device)}`;
 
-  function setControlsEnabled(on) {
-    $("#kbBtn").disabled = !on;
-    $("#fsBtn").disabled = !on;
-    $("#navInput").disabled = !on;
-    $("#navBtn").disabled = !on;
-    $("#textInput").disabled = !on;
-    $("#textBtn").disabled = !on;
-    document.querySelectorAll(".quickkeys button").forEach((b) => { b.disabled = !on; });
-  }
-
-  // ------------------------------------------------------------ boot
-
-  async function boot() {
-    state.me = await api("/api/auth/me");
-    if (!state.me) { location.href = "/login"; return; }
-    log(`Signed in as ${state.me.username || state.me.email || "user"}`, "ok");
-
-    const rooms = (await api("/api/classroom/mine")) || [];
-    state.rooms = Array.isArray(rooms) ? rooms : (rooms.classrooms || []);
-
-    const sel = $("#classroomSel");
-    sel.innerHTML = "";
-    if (!state.rooms.length) {
-      sel.innerHTML = '<option value="">No rooms</option>';
-      log("No rooms on this account — create one first.", "err");
-      return;
-    }
-    for (const c of state.rooms) {
-      const o = document.createElement("option");
-      o.value = c.code || c.id;
-      o.textContent = `${c.name || "Room"} (${c.code || c.id})`;
-      sel.appendChild(o);
-    }
-    state.room = sel.value;
-    sel.addEventListener("change", () => {
-      state.room = sel.value;
-      disconnect();
-      loadDevices();
-      connect();
-    });
-   
-
-    loadDevices();
-  }
-
-  // ------------------------------------------------------------ hosts
-
-  async function loadDevices() {
-    const list = $("#deviceList");
-    list.innerHTML = "";
-    if (!state.room) return;
-    const devices = (await api(`/api/devices?classroom=${encodeURIComponent(state.room)}`)) || [];
-    const arr = Array.isArray(devices) ? devices : (devices.devices || []);
-    if (!arr.length) {
-      list.innerHTML = '<div style="color:var(--dim)">No hosts registered</div>';
-      return;
-    }
-    for (const d of arr) {
-      const el = document.createElement("div");
-      el.className = "item";
-      el.dataset.id = d.id ?? d.device_id;
-      el.innerHTML = '<span class="name"></span><span class="meta"></span>';
-      el.querySelector(".name").textContent = d.display_name || d.name || `Host ${d.id}`;
-      el.querySelector(".meta").textContent = d.is_excluded ? "excluded" : (d.last_seen ? "seen" : "");
-      el.addEventListener("click", () => selectDevice(el.dataset.id, el));
-      list.appendChild(el);
-    }
-  }
-
-  function selectDevice(id, el) {
-    if (state.attached) detach();
-    document.querySelectorAll("#deviceList .item").forEach((n) => n.classList.remove("sel"));
-    el.classList.add("sel");
-    state.deviceId = String(id);
-    $("#attachBtn").disabled = !state.ws;
-    log(`Selected host ${state.deviceId}`);
-  }
-
-  // ------------------------------------------------------------ socket
-
-  function connect() {
-    if (!state.room) { log("Pick a room first.", "err"); return; }
-    clearTimeout(state.retryTimer);
-    state.manualClose = false;
-
-    const proto = location.protocol === "https:" ? "wss" : "ws";
-        const url = proto + "://" + location.host + "/api/teacher/ws/" + encodeURIComponent(state.room);
-    log(`Connecting ${url}`);
-
-    const ws = new WebSocket(url);
-    state.ws = ws;
-
-    ws.onopen = () => {
-      state.retry = 0;
-      $("#connState").innerHTML = '<span class="dot live"></span>online';
-      $("#connectBtn").textContent = "Disconnect";
-      $("#attachBtn").disabled = !state.deviceId;
-      log("Socket open", "ok");
-      send({ type: "teach:hello", role: "teacher" });
-      if (state.deviceId) send({ type: "teach:tabs:list", deviceId: state.deviceId });
-    };
-
-    ws.onclose = () => {
-      state.ws = null;
-      $("#connState").innerHTML = '<span class="dot"></span>offline';
-      $("#connectBtn").textContent = "Connect";
-      $("#attachBtn").disabled = true;
-      if (state.attached) detach();
-      if (state.manualClose) return;
-      state.retry = Math.min(state.retry + 1, 6);
-      const wait = Math.min(1000 * 2 ** state.retry, 15000);
-      log(`Socket closed — retrying in ${Math.round(wait / 1000)}s`);
-      state.retryTimer = setTimeout(connect, wait);
-    };
-
-    ws.onerror = () => log("Socket error", "err");
-    ws.onmessage = (e) => {
-      let msg;
-      try { msg = JSON.parse(e.data); } catch { return; }
-      handle(msg);
-    };
-  }
-
-  function disconnect() {
-    state.manualClose = true;
-    clearTimeout(state.retryTimer);
-    if (state.ws) { try { state.ws.close(); } catch {} }
-    state.ws = null;
-    teardownPeer();
-  }
-
-  function handle(msg) {
-    switch (msg.type) {
-      case "teach:signal":
-        onSignal(msg);
-        break;
-      case "teach:state":
-        if (String(msg.deviceId) !== String(state.deviceId)) return;
-        log(`Host: attached=${msg.attached} capturing=${msg.capturing} tab=${msg.tabId ?? "-"}${msg.peer ? " peer=" + msg.peer : ""}`);
-        if (msg.error) log(msg.error, "err");
-        break;
-      case "teach:tabs":
-        if (String(msg.deviceId) !== String(state.deviceId)) return;
-        renderTabs(msg.tabs || []);
-        break;
-      case "teach:error":
-        log(`Host error: ${msg.message}`, "err");
-        break;
-      default:
-        break;
-    }
-  }
-
-  // ------------------------------------------------------------ webrtc
-
-  async function startPeer() {
-    teardownPeer();
-    const pc = new RTCPeerConnection({ iceServers: [{ urls: "stun:stun.cloudflare.com:3478" }] });
-    state.pc = pc;
-
-    pc.addTransceiver("video", { direction: "recvonly" });
-
-    pc.ontrack = (e) => {
-      video.srcObject = e.streams[0] || new MediaStream([e.track]);
-      $("#placeholder").classList.add("hide");
-      log("Receiving host screen", "ok");
-    };
-
-    pc.onicecandidate = (e) => {
-      if (e.candidate) send({ type: "teach:signal", deviceId: state.deviceId, candidate: e.candidate.toJSON() });
-    };
-
-    pc.onconnectionstatechange = () => {
-      log(`Peer: ${pc.connectionState}`);
-      if (pc.connectionState === "failed" || pc.connectionState === "closed") {
-        $("#placeholder").classList.remove("hide");
+  socket = connectSocket(path, {
+    onStatus(status, delay) {
+      if (status === "open") {
+        setStatus(true);
+        banner(null);
+        log(`Connected as agent "${device}" to ${code}`);
+        socket.send({ type: "teach:hello", deviceId: device });
       }
-    };
-
-    const offer = await pc.createOffer();
-    await pc.setLocalDescription(offer);
-    send({ type: "teach:signal", deviceId: state.deviceId, sdp: pc.localDescription });
-  }
-
-  async function onSignal(msg) {
-    if (String(msg.deviceId) !== String(state.deviceId)) return;
-    const pc = state.pc;
-    if (!pc) return;
-    try {
-      if (msg.sdp) {
-        await pc.setRemoteDescription(msg.sdp);
-        for (const c of state.ice.splice(0)) await pc.addIceCandidate(c).catch(() => {});
-      } else if (msg.candidate) {
-        if (pc.remoteDescription) await pc.addIceCandidate(msg.candidate).catch(() => {});
-        else state.ice.push(msg.candidate);
+      if (status === "retry") {
+        setStatus(false);
+        banner(`Reconnecting… (retry in ${Math.round(delay / 1000)}s)`);
       }
-    } catch (e) {
-      log(`Signaling error: ${e.message}`, "err");
-    }
-  }
+    },
+    onMessage(msg) {
+      if (typeof msg.type !== "string" || !msg.type.startsWith("teach:")) return;
 
-  function teardownPeer() {
-    if (state.pc) { try { state.pc.close(); } catch {} }
-    state.pc = null;
-    state.ice = [];
-    video.srcObject = null;
-    $("#placeholder").classList.remove("hide");
-  }
+      log(`← ${msg.type} ${JSON.stringify(msg)}`);
 
-  // ------------------------------------------------------------ attach
-
-  async function attach() {
-    if (!state.deviceId) return;
-    if (!send({ type: "teach:attach", deviceId: state.deviceId })) {
-      log("Not connected", "err");
-      return;
-    }
-    state.attached = true;
-    overlay.classList.remove("off");
-    $("#badge").classList.remove("hide");
-    $("#badge").classList.add("live");
-    $("#attachBtn").textContent = "Detach control";
-    $("#attachBtn").classList.add("on");
-    setControlsEnabled(true);
-    log("Control attached", "ok");
-    await startPeer();
-    send({ type: "teach:tabs:list", deviceId: state.deviceId });
-  }
-
-  function detach() {
-    if (state.deviceId) send({ type: "teach:detach", deviceId: state.deviceId });
-    state.attached = false;
-    overlay.classList.add("off");
-    $("#badge").classList.add("hide");
-    $("#attachBtn").textContent = "Attach control";
-    $("#attachBtn").classList.remove("on");
-    $("#kbBtn").textContent = "Keyboard: off";
-    $("#kbBtn").classList.remove("on");
-    state.kb = false;
-    setControlsEnabled(false);
-    teardownPeer();
-    log("Control detached");
-  }
-
-  // ------------------------------------------------------------ input
-
-  let queue = [];
-  let raf = null;
-  let pressed = 0;
-
-  function push(ev) {
-    if (!state.attached) return;
-    queue.push(ev);
-    if (!raf) raf = requestAnimationFrame(flush);
-  }
-
-  function flush() {
-    raf = null;
-    if (!queue.length) return;
-    const batch = queue;
-    queue = [];
-    send({ type: "teach:input", deviceId: state.deviceId, events: batch });
-  }
-
-  // Map a pointer position to 0..1 inside the rendered video content,
-  // compensating for letterboxing from object-fit.
-  function norm(e) {
-    const r = video.getBoundingClientRect();
-    const vw = video.videoWidth || r.width;
-    const vh = video.videoHeight || r.height;
-    const scale = Math.min(r.width / vw, r.height / vh);
-    const w = vw * scale;
-    const h = vh * scale;
-    const left = r.left + (r.width - w) / 2;
-    const top = r.top + (r.height - h) / 2;
-    return {
-      x: Math.min(1, Math.max(0, (e.clientX - left) / w)),
-      y: Math.min(1, Math.max(0, (e.clientY - top) / h)),
-    };
-  }
-
-  overlay.addEventListener("pointerdown", (e) => {
-    if (!state.attached) return;
-    try { overlay.setPointerCapture(e.pointerId); } catch {}
-    pressed = e.button === 2 ? 4 : e.button === 1 ? 2 : 1;
-    const p = norm(e);
-    push({ k: "m", a: "down", x: p.x, y: p.y, b: e.button, clicks: 1 });
-    e.preventDefault();
-  });
-
-  overlay.addEventListener("pointermove", (e) => {
-    if (!state.attached) return;
-    const p = norm(e);
-    push({ k: "m", a: "move", x: p.x, y: p.y, buttons: pressed });
-  });
-
-  overlay.addEventListener("pointerup", (e) => {
-    if (!state.attached) return;
-    const p = norm(e);
-    push({ k: "m", a: "up", x: p.x, y: p.y, b: e.button, clicks: 1 });
-    pressed = 0;
-    e.preventDefault();
-  });
-
-  overlay.addEventListener("pointercancel", () => { pressed = 0; });
-
-  overlay.addEventListener("wheel", (e) => {
-    if (!state.attached) return;
-    const p = norm(e);
-    push({ k: "w", x: p.x, y: p.y, dx: e.deltaX, dy: e.deltaY });
-    e.preventDefault();
-  }, { passive: false });
-
-  overlay.addEventListener("contextmenu", (e) => e.preventDefault());
-
-  window.addEventListener("keydown", (e) => {
-    if (!state.kb || !state.attached) return;
-    if (e.key === "F11") return;
-    e.preventDefault();
-    push({
-      k: "key", a: "down",
-      key: e.key, code: e.code, vk: e.keyCode,
-      text: e.key.length === 1 ? e.key : undefined,
-    });
-  });
-
-  window.addEventListener("keyup", (e) => {
-    if (!state.kb || !state.attached) return;
-    e.preventDefault();
-    push({ k: "key", a: "up", key: e.key, code: e.code, vk: e.keyCode });
-  });
-
-  // ------------------------------------------------------------ tabs
-
-  function renderTabs(tabs) {
-    state.tabs = tabs;
-    const list = $("#tabList");
-    list.innerHTML = "";
-    if (!tabs.length) {
-      list.innerHTML = '<div style="color:var(--dim)">No tabs reported</div>';
-      return;
-    }
-    for (const t of tabs) {
-      const el = document.createElement("div");
-      el.className = "item" + (t.active ? " sel" : "");
-      el.innerHTML = '<span class="name"></span>';
-      el.querySelector(".name").textContent = t.title || t.url || `Tab ${t.id}`;
-      el.title = t.url || "";
-      el.addEventListener("click", () => {
-        send({ type: "teach:tab:activate", deviceId: state.deviceId, tabId: t.id });
-        log(`Activate tab ${t.id}`);
+      // Acknowledge so the teacher console knows the device received it.
+      socket.send({
+        type: "teach:ack",
+        deviceId: device,
+        command: msg.type,
+        id: msg.id ?? null,
       });
-      list.appendChild(el);
-    }
-  }
 
-  // ------------------------------------------------------------ ui
-
-  $("#connectBtn").addEventListener("click", () => {
-    if (state.ws) disconnect();
-    else connect();
+      // Real device control (lock screen, launch app, …) belongs in a native
+      // agent. A browser tab can only report what it received.
+    },
+    onClose() {
+      setStatus(false);
+    },
   });
+}
 
-  $("#attachBtn").addEventListener("click", () => {
-    if (state.attached) detach();
-    else attach();
-  });
+function disconnect() {
+  socket?.close();
+  socket = null;
+  setStatus(false);
+  log("Disconnected");
+}
 
-  $("#kbBtn").addEventListener("click", () => {
-    state.kb = !state.kb;
-    $("#kbBtn").textContent = `Keyboard: ${state.kb ? "on" : "off"}`;
-    $("#kbBtn").classList.toggle("on", state.kb);
-  });
+$("#connect-btn").addEventListener("click", connect);
+$("#disconnect-btn").addEventListener("click", disconnect);
 
-  $("#fsBtn").addEventListener("click", () => {
-    const el = $("#screen");
-    if (document.fullscreenElement) document.exitFullscreen();
-    else el.requestFullscreen?.().catch(() => {});
-  });
-
-  $("#navBtn").addEventListener("click", () => {
-    let url = $("#navInput").value.trim();
-    if (!url) return;
-    if (!/^https?:\/\//i.test(url)) url = "https://" + url;
-    send({ type: "teach:navigate", deviceId: state.deviceId, url });
-    log(`Navigate -> ${url}`);
-  });
-
-  $("#navInput").addEventListener("keydown", (e) => {
-    if (e.key === "Enter") $("#navBtn").click();
-  });
-
-  $("#textBtn").addEventListener("click", () => {
-    const text = $("#textInput").value;
-    if (!text) return;
-    send({ type: "teach:text", deviceId: state.deviceId, text });
-    $("#textInput").value = "";
-    log(`Typed ${text.length} char(s)`);
-  });
-
-  $("#textInput").addEventListener("keydown", (e) => {
-    if (e.key === "Enter") $("#textBtn").click();
-  });
-
-  document.querySelectorAll(".quickkeys button").forEach((b) => {
-    b.addEventListener("click", () => {
-      const key = b.dataset.key;
-      const vk = { Enter: 13, Backspace: 8, Tab: 9, Escape: 27 }[key] || 0;
-      push({ k: "key", a: "down", key, code: key, vk });
-      push({ k: "key", a: "up", key, code: key, vk });
-    });
-  });
-
-  window.addEventListener("beforeunload", () => {
-    if (state.attached) detach();
-  });
-
-  document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible" && !state.ws && !state.manualClose && state.room) {
-      connect();
-    }
-  });
-
-  boot().catch((e) => log(`Boot failed: ${e.message}`, "err"));
-})();
+setStatus(false);
 </script>
 </body>
 </html>

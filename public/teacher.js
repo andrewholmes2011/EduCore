@@ -1,74 +1,45 @@
 // public/teacher.js
 
-const $ = (sel) => document.querySelector(sel);
+import { $, api, escapeHtml, makeBanner, makeLogger, connectSocket } from "/common.js";
+
+const banner = makeBanner($("#banner"));
+const log = makeLogger($("#log"));
 
 const state = {
   teacher: null,
   classrooms: [],
   classroom: null,
-  ws: null,
-  wsRetry: 0,
-  wsClosedByUs: false,
+  socket: null,
   pc: null,
   stream: null,
   sessionId: null,
   trackName: null,
   live: false,
   viewers: 0,
+  audio: false,
 };
 
-// ---------------------------------------------------------------- utilities
-
-function log(line) {
-  const el = $("#log");
-  if (!el) return;
-  const time = new Date().toLocaleTimeString();
-  el.textContent += `[${time}] ${line}\n`;
-  el.scrollTop = el.scrollHeight;
-}
-
-function banner(text, isError = false) {
-  const el = $("#banner");
-  if (!text) {
-    el.classList.add("hidden");
-    el.textContent = "";
-    return;
-  }
-  el.textContent = text;
-  el.classList.toggle("error", isError);
-  el.classList.remove("hidden");
-}
-
-async function api(path, { method = "GET", body } = {}) {
-  const res = await fetch(path, {
-    method,
-    credentials: "same-origin",
-    headers: body ? { "Content-Type": "application/json" } : undefined,
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
-  return data;
-}
+// ---------------------------------------------------------------- render
 
 function render() {
-  const dot = $("#live-dot");
-  const label = $("#live-label");
   const btn = $("#share-toggle");
-  const hint = $("#share-hint");
 
-  dot.classList.toggle("live", state.live);
-  label.textContent = state.live ? "Live" : "Not sharing";
+  $("#live-dot").classList.toggle("live", state.live);
+  $("#live-label").textContent = state.live ? "Live" : "Not sharing";
   $("#viewer-count").textContent = String(state.viewers);
+  $("#audio-label").textContent = state.audio ? "Audio on" : "Audio off";
 
-  btn.disabled = !state.classroom || (!state.live && !state.stream);
+  btn.disabled = !state.classroom;
   btn.textContent = state.live ? "Stop screen sharing" : "Start screen sharing";
   btn.classList.toggle("primary", !state.live);
   btn.classList.toggle("danger", state.live);
 
+  const hint = $("#share-hint");
   if (!state.classroom) hint.textContent = "Select a classroom to begin.";
-  else if (state.live) hint.textContent = `Broadcasting to classroom ${state.classroom.code}.`;
+  else if (state.live) hint.textContent = `Broadcasting to ${state.classroom.name} (${state.classroom.code}).`;
   else hint.textContent = `Ready to broadcast to ${state.classroom.name} (${state.classroom.code}).`;
+
+  $("#delete-classroom").disabled = !state.classroom;
 }
 
 // ---------------------------------------------------------------- auth
@@ -82,6 +53,8 @@ async function boot() {
     $("#app-view").classList.add("hidden");
     return;
   }
+
+  $("#who").textContent = state.teacher?.username ? `Signed in as ${state.teacher.username}` : "";
   $("#login-view").classList.add("hidden");
   $("#app-view").classList.remove("hidden");
   await loadClassrooms();
@@ -90,13 +63,13 @@ async function boot() {
 $("#login-form").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   try {
-    const body = {
-      username: $("#username").value.trim(),
-      password: $("#password").value,
-    };
-    const res = await api("/api/auth/login", { method: "POST", body });
+    const res = await api("/api/auth/login", {
+      method: "POST",
+      body: { username: $("#username").value.trim(), password: $("#password").value },
+    });
     state.teacher = res.teacher;
     banner(null);
+    $("#who").textContent = `Signed in as ${state.teacher.username}`;
     $("#login-view").classList.add("hidden");
     $("#app-view").classList.remove("hidden");
     await loadClassrooms();
@@ -113,10 +86,11 @@ async function loadClassrooms() {
 
   const select = $("#classroom-select");
   select.innerHTML = "";
+
   if (!state.classrooms.length) {
     const opt = document.createElement("option");
-    opt.textContent = "No classrooms yet";
     opt.value = "";
+    opt.textContent = "No classrooms yet";
     select.appendChild(opt);
     state.classroom = null;
     render();
@@ -142,11 +116,14 @@ async function selectClassroom(code) {
 
   if (state.live) await stopSharing();
 
-  state.classroom = found;
-  localStorage.setItem("educore.classroom", code);
-  state.viewers = 0;
+  state.socket?.close();
+  state.socket = null;
 
-  connectWs();
+  state.classroom = found;
+  state.viewers = 0;
+  localStorage.setItem("educore.classroom", code);
+
+  openSocket();
   await loadDevices();
   render();
   log(`Selected classroom ${found.code}`);
@@ -170,76 +147,52 @@ $("#create-classroom").addEventListener("click", async () => {
   }
 });
 
-// ---------------------------------------------------------------- websocket
+$("#delete-classroom").addEventListener("click", async () => {
+  if (!state.classroom) return;
+  const { code, name } = state.classroom;
+  if (!confirm(`Delete "${name}" (${code})? Students will no longer be able to join.`)) return;
 
-function connectWs() {
+  try {
+    if (state.live) await stopSharing();
+    await api(`/api/classroom/${code}`, { method: "DELETE" });
+    localStorage.removeItem("educore.classroom");
+    log(`Deleted classroom ${code}`);
+    await loadClassrooms();
+  } catch (err) {
+    banner(err.message, true);
+  }
+});
+
+// ---------------------------------------------------------------- socket
+
+function openSocket() {
   if (!state.classroom) return;
 
-  if (state.ws) {
-    state.wsClosedByUs = true;
-    try { state.ws.close(); } catch {}
-    state.ws = null;
-  }
-
-  const proto = location.protocol === "https:" ? "wss" : "ws";
-  const url = `${proto}://${location.host}/api/teacher/ws/${state.classroom.code}`;
-  const ws = new WebSocket(url);
-  state.ws = ws;
-  state.wsClosedByUs = false;
-
-  ws.onopen = () => {
-    state.wsRetry = 0;
-    banner(null);
-    log("Classroom connection open");
-    // Re-assert publisher status after any reconnect.
-    if (state.live && state.sessionId) {
-      ws.send(JSON.stringify({ type: "publishing", sessionId: state.sessionId }));
-    }
-  };
-
-  ws.onmessage = (ev) => {
-    let msg;
-    try { msg = JSON.parse(ev.data); } catch { return; }
-
-    if (msg.type === "state") {
+  state.socket = connectSocket(`/api/teacher/ws/${state.classroom.code}`, {
+    onStatus(status, delay) {
+      if (status === "open") banner(null);
+      if (status === "retry") banner(`Reconnecting to the classroom… (retry in ${Math.round(delay / 1000)}s)`);
+    },
+    onOpen() {
+      log("Classroom connection open");
+      // Re-assert publisher status after any reconnect.
+      if (state.live && state.sessionId) {
+        state.socket.send({ type: "publishing", sessionId: state.sessionId });
+      }
+    },
+    onMessage(msg) {
+      if (msg.type !== "state") return;
       state.viewers = msg.viewers ?? 0;
-      // The room no longer thinks we are live — re-assert rather than give up.
+      // The room lost our broadcast — re-assert rather than give up.
       if (state.live && !msg.active && state.sessionId) {
-        ws.send(JSON.stringify({ type: "publishing", sessionId: state.sessionId }));
+        state.socket.send({ type: "publishing", sessionId: state.sessionId });
       }
       render();
-      return;
-    }
-
-    if (msg.type === "pong") return;
-  };
-
-  ws.onclose = () => {
-    if (state.ws !== ws || state.wsClosedByUs) return;
-    const delay = Math.min(1000 * 2 ** state.wsRetry++, 10000);
-    banner(`Reconnecting to the classroom… (retry in ${Math.round(delay / 1000)}s)`);
-    log(`Classroom connection closed — retrying in ${delay}ms`);
-    setTimeout(connectWs, delay);
-  };
-
-  ws.onerror = () => {
-    try { ws.close(); } catch {}
-  };
-}
-
-// Keepalive — the Durable Object answers {"type":"ping"} with {"type":"pong"}.
-setInterval(() => {
-  if (state.ws && state.ws.readyState === WebSocket.OPEN) {
-    state.ws.send(JSON.stringify({ type: "ping" }));
-  }
-}, 20000);
-
-function sendWs(payload) {
-  if (state.ws && state.ws.readyState === WebSocket.OPEN) {
-    state.ws.send(JSON.stringify(payload));
-    return true;
-  }
-  return false;
+    },
+    onClose() {
+      log("Classroom connection closed");
+    },
+  });
 }
 
 // ---------------------------------------------------------------- broadcasting
@@ -260,17 +213,19 @@ async function startSharing() {
   try {
     stream = await navigator.mediaDevices.getDisplayMedia({
       video: { frameRate: 30 },
-      audio: false,
+      audio: true,
     });
   } catch {
-    // User cancelled the picker — not an error.
+    // Picker dismissed — not an error.
     render();
     return;
   }
 
   state.stream = stream;
-  const track = stream.getVideoTracks()[0];
-  track.addEventListener("ended", () => {
+  state.audio = stream.getAudioTracks().length > 0;
+
+  const videoTrack = stream.getVideoTracks()[0];
+  videoTrack.addEventListener("ended", () => {
     log("Screen share ended by the browser");
     stopSharing().catch(() => {});
   });
@@ -278,7 +233,10 @@ async function startSharing() {
   const pc = new RTCPeerConnection();
   state.pc = pc;
 
-  const transceiver = pc.addTransceiver(track, { direction: "sendonly", streams: [stream] });
+  const transceiver = pc.addTransceiver(videoTrack, { direction: "sendonly", streams: [stream] });
+  for (const audioTrack of stream.getAudioTracks()) {
+    pc.addTransceiver(audioTrack, { direction: "sendonly", streams: [stream] });
+  }
 
   const offer = await pc.createOffer();
   await pc.setLocalDescription(offer);
@@ -291,10 +249,12 @@ async function startSharing() {
     });
   } catch (err) {
     await teardownPeer();
+    render();
     throw err;
   }
 
   await pc.setRemoteDescription(published.sessionDescription);
+
   state.sessionId = published.sessionId;
   state.trackName = published.trackName;
 
@@ -305,11 +265,12 @@ async function startSharing() {
     });
   } catch (err) {
     await teardownPeer();
+    render();
     throw err;
   }
 
   state.live = true;
-  sendWs({ type: "publishing", sessionId: published.sessionId });
+  state.socket?.send({ type: "publishing", sessionId: published.sessionId });
   log(`Broadcasting ${published.trackName} (session ${published.sessionId})`);
   render();
 }
@@ -323,8 +284,10 @@ async function stopSharing() {
       log(`Stop failed: ${err.message}`);
     }
   }
+
   await teardownPeer();
   state.live = false;
+  state.audio = false;
   state.sessionId = null;
   state.trackName = null;
   render();
@@ -358,17 +321,17 @@ async function loadDevices() {
       return;
     }
 
-    tbody.innerHTML = "";
-    for (const d of mine) {
-      const tr = document.createElement("tr");
-      tr.innerHTML = `
-        <td>${escapeHtml(d.display_name)}</td>
-        <td>${escapeHtml(d.ip_address || "—")}</td>
-        <td>${escapeHtml(d.last_seen || "—")}</td>
-        <td><button data-id="${d.id}" data-excluded="${d.is_excluded ? "1" : "0"}">${d.is_excluded ? "Excluded" : "Allowed"}</button></td>
-      `;
-      tbody.appendChild(tr);
-    }
+    tbody.innerHTML = mine
+      .map(
+        (d) => `
+        <tr>
+          <td>${escapeHtml(d.display_name)}</td>
+          <td>${escapeHtml(d.ip_address || "—")}</td>
+          <td>${escapeHtml(d.last_seen || "—")}</td>
+          <td><button data-id="${d.id}" data-excluded="${d.is_excluded ? "1" : "0"}">${d.is_excluded ? "Excluded" : "Allowed"}</button></td>
+        </tr>`,
+      )
+      .join("");
 
     tbody.querySelectorAll("button[data-id]").forEach((btn) => {
       btn.addEventListener("click", async () => {
@@ -387,12 +350,6 @@ async function loadDevices() {
   } catch (err) {
     tbody.innerHTML = `<tr><td colspan="4" class="muted">${escapeHtml(err.message)}</td></tr>`;
   }
-}
-
-function escapeHtml(s) {
-  return String(s).replace(/[&<>"']/g, (c) => ({
-    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
-  })[c]);
 }
 
 // ---------------------------------------------------------------- start

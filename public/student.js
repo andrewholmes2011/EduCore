@@ -1,256 +1,171 @@
-// Student viewer. Viewers only watch. Nothing here sends input to the teacher's computer.
-// Forced full screen is a visible banner the student clicks; it does not block input.
+// public/student.js
 
-const el = (id) => document.getElementById(id);
+import { $, api, makeBanner, connectSocket, CODE_RE } from "/common.js";
 
-const S = {
+const banner = makeBanner($("#banner"));
+
+const state = {
   code: null,
-  ws: null,
-  wsRetry: 0,
-  wsTimer: null,
-  pingTimer: null,
+  classroom: null,
+  socket: null,
   pc: null,
-  media: null,
-  publisher: null,
-  trackName: null,
-  audioTrackName: null,
-  force: false,
-  soundOn: false,
-  resubTimer: null,
+  subscribedSessionId: null,
+  active: false,
 };
 
-function setConn(text, kind) {
-  el("connBadge").textContent = text;
-  el("connBadge").className = `badge ${kind}`;
+// ---------------------------------------------------------------- UI helpers
+
+function placeholder(text) {
+  $("#placeholder-text").textContent = text;
+  $("#placeholder").classList.remove("hidden");
 }
 
-function setLive(text, kind) {
-  el("liveBadge").textContent = text;
-  el("liveBadge").className = `badge ${kind}`;
+function hidePlaceholder() {
+  $("#placeholder").classList.add("hidden");
 }
 
-function showScreen(name) {
-  el("waitingView").classList.toggle("hidden", name !== "waiting");
-  el("liveView").classList.toggle("hidden", name !== "live");
-}
-
-function showNotice(text) {
-  el("notice").textContent = text || "";
-}
-
-function updateForceBanner() {
-  const show = S.force && !document.fullscreenElement;
-  el("forceBanner").classList.toggle("hidden", !show);
-}
-
-// ---------- joining ----------
-
-async function joinByCode(raw) {
-  const code = (raw || "").trim().toUpperCase();
-  el("joinError").textContent = "";
-  try {
-    await api(`/api/classroom/${code}`);
-  } catch {
-    el("joinError").textContent = "That classroom code was not found. Check with your teacher.";
-    return false;
+function teardownPeer() {
+  if (state.pc) {
+    try { state.pc.close(); } catch {}
+    state.pc = null;
   }
-  S.code = code;
-  localStorage.setItem("cb_code", code);
-  el("classLabel").textContent = `Classroom ${code}`;
-  connect();
-  return true;
+  const video = $("#video");
+  if (video) video.srcObject = null;
 }
 
-el("joinForm").addEventListener("submit", (e) => {
-  e.preventDefault();
-  joinByCode(el("codeInput").value);
-});
+// ---------------------------------------------------------------- join / leave
 
-// ---------- websocket (state updates; no polling) ----------
-
-function connect() {
-  clearTimeout(S.wsTimer);
-  clearInterval(S.pingTimer);
-  if (S.ws) {
-    S.ws.onclose = null;
-    S.ws.close();
-  }
-
-  const proto = location.protocol === "https:" ? "wss" : "ws";
-  setConn("Connecting…", "warn");
-  const ws = new WebSocket(`${proto}://${location.host}/api/classroom/${S.code}/ws`);
-  S.ws = ws;
-
-  ws.onopen = () => {
-    S.wsRetry = 0;
-    setConn("Connected", "ok");
-    S.pingTimer = setInterval(() => {
-      if (ws.readyState === WebSocket.OPEN) ws.send("ping");
-    }, 25000);
-  };
-
-  ws.onmessage = (e) => {
-    if (e.data === "pong") return;
-    handleState(JSON.parse(e.data));
-  };
-
-  ws.onclose = () => {
-    clearInterval(S.pingTimer);
-    setConn("Reconnecting…", "warn");
-    const delay = Math.min(1000 * 2 ** S.wsRetry, 10000);
-    S.wsRetry += 1;
-    S.wsTimer = setTimeout(connect, delay);
-  };
-}
-
-function handleState(s) {
-  S.force = !!s.forceFullscreen;
-  updateForceBanner();
-
-  if (!s.active) {
-    if (S.publisher) {
-      tearDownPeer();
-      S.publisher = null;
-      S.trackName = null;
-      S.audioTrackName = null;
-      showNotice("The teacher has ended the broadcast. You are back on the waiting screen.");
-    }
-    showScreen("waiting");
+async function join() {
+  const code = $("#code").value.trim().toUpperCase();
+  if (!CODE_RE.test(code)) {
+    banner("That code doesn't look right — it should be six characters.", true);
     return;
   }
 
-  if (s.sessionId === S.publisher && S.pc && S.pc.connectionState === "connected") return;
+  banner(null);
+  $("#join-btn").disabled = true;
 
-  S.publisher = s.sessionId;
-  S.trackName = s.trackName;
-  S.audioTrackName = s.audioTrackName;
-  showNotice("");
-  subscribe();
-}
+  try {
+    const room = await api(`/api/classroom/${code}/join`, { method: "POST", body: {} });
 
-// ---------- WebRTC subscribe via Cloudflare Realtime SFU ----------
+    state.code = code;
+    state.classroom = room;
 
-function tearDownPeer() {
-  clearTimeout(S.resubTimer);
-  if (S.pc) {
-    S.pc.close();
-    S.pc = null;
+    $("#classroom-name").textContent = room.name ?? "Classroom";
+    $("#classroom-code").textContent = code;
+    $("#join-view").classList.add("hidden");
+    $("#viewer-view").classList.remove("hidden");
+
+    // Counts as a user gesture, which unlocks autoplay.
+    $("#video").play().catch(() => {});
+
+    openSocket();
+  } catch (err) {
+    $("#join-btn").disabled = false;
+    throw err;
   }
-  S.media = null;
-  el("video").srcObject = null;
 }
 
-function scheduleResubscribe(delayMs) {
-  clearTimeout(S.resubTimer);
-  S.resubTimer = setTimeout(() => {
-    const healthy = S.pc && S.pc.connectionState === "connected";
-    if (S.publisher && !healthy) subscribe();
-  }, delayMs);
+function leave() {
+  teardownPeer();
+  state.socket?.close();
+  state.socket = null;
+  state.code = null;
+  state.classroom = null;
+  state.active = false;
+  state.subscribedSessionId = null;
+
+  $("#viewer-view").classList.add("hidden");
+  $("#join-view").classList.remove("hidden");
+  $("#join-btn").disabled = false;
+  placeholder("Waiting for teacher to start screen sharing");
 }
 
-async function subscribe() {
-  tearDownPeer();
-  const publisherSessionId = S.publisher;
-  const trackName = S.trackName;
-  const audioTrackName = S.audioTrackName;
-  showScreen("live");
-  setLive("Connecting to teacher's screen…", "warn");
+$("#join-btn").addEventListener("click", () => join().catch((err) => banner(err.message, true)));
+$("#code").addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter") join().catch((err) => banner(err.message, true));
+});
+$("#leave-btn").addEventListener("click", leave);
 
-  const pc = new RTCPeerConnection(RTC_CONFIG);
-  S.pc = pc;
-  S.media = new MediaStream();
-  el("video").srcObject = S.media;
-  el("video").muted = !S.soundOn;
+// ---------------------------------------------------------------- socket
 
-  pc.ontrack = (e) => {
-    S.media.addTrack(e.track);
-    setLive("Live", "live");
+function openSocket() {
+  if (!state.code) return;
+
+  state.socket = connectSocket(`/api/classroom/${state.code}/ws`, {
+    onStatus(status, delay) {
+      if (status === "open") banner(null);
+      if (status === "retry") banner(`Reconnecting… (retry in ${Math.round(delay / 1000)}s)`);
+    },
+    onMessage(msg) {
+      if (msg.type === "state") handleState(msg);
+    },
+  });
+}
+
+// ---------------------------------------------------------------- state -> subscribe
+
+function handleState(msg) {
+  state.active = !!msg.active;
+
+  if (!msg.active) {
+    teardownPeer();
+    state.subscribedSessionId = null;
+    placeholder("Waiting for teacher to start screen sharing");
+    return;
+  }
+
+  if (!msg.sessionId || !msg.trackName) return;
+  if (state.subscribedSessionId === msg.sessionId) return;
+
+  placeholder("Connecting to the screen share…");
+  subscribe(msg.sessionId, msg.trackName).catch((err) => {
+    banner(err.message, true);
+    placeholder("Waiting for teacher to start screen sharing");
+  });
+}
+
+async function subscribe(publisherSessionId, trackName) {
+  teardownPeer();
+  state.subscribedSessionId = publisherSessionId;
+
+  const pc = new RTCPeerConnection();
+  state.pc = pc;
+
+  pc.addTransceiver("video", { direction: "recvonly" });
+
+  pc.ontrack = (ev) => {
+    const video = $("#video");
+    video.srcObject = ev.streams[0] ?? new MediaStream([ev.track]);
+    video.play().catch(() => {});
+    hidePlaceholder();
   };
 
   pc.onconnectionstatechange = () => {
-    if (S.pc !== pc) return;
-    if (pc.connectionState === "connected") setLive("Live", "live");
-    if (pc.connectionState === "failed") {
-      setLive("Connection interrupted. Reconnecting…", "warn");
-      scheduleResubscribe(2000);
-    }
-    if (pc.connectionState === "disconnected") {
-      setLive("Connection unstable. Reconnecting…", "warn");
-      scheduleResubscribe(5000);
+    if (pc.connectionState === "failed" || pc.connectionState === "disconnected") {
+      // Force a fresh subscribe on the next state push.
+      state.subscribedSessionId = null;
     }
   };
 
-  try {
-    const sub = await api("/api/sfu/subscribe", {
-      method: "POST",
-      body: { code: S.code, publisherSessionId, trackName, audioTrackName },
-    });
-    await pc.setRemoteDescription(sub.sessionDescription);
-    await pc.setLocalDescription(await pc.createAnswer());
-    await waitForIce(pc);
-    await api("/api/sfu/answer", {
-      method: "POST",
-      body: { code: S.code, sessionId: sub.sessionId, sdp: pc.localDescription.sdp },
-    });
-  } catch (err) {
-    if (S.pc !== pc) return;
-    setLive("Could not connect to the broadcast. Retrying…", "warn");
-    scheduleResubscribe(3000);
+  const sub = await api("/api/sfu/subscribe", {
+    method: "POST",
+    body: { code: state.code, publisherSessionId, trackName },
+  });
+
+  await pc.setRemoteDescription(sub.sessionDescription);
+
+  const answer = await pc.createAnswer();
+  await pc.setLocalDescription(answer);
+
+  await api("/api/sfu/answer", {
+    method: "POST",
+    body: { code: state.code, sessionId: sub.sessionId, sdp: pc.localDescription.sdp },
+  });
+
+  if (sub.requiresImmediateRenegotiation) {
+    // A single screen track normally doesn't hit this. If it does, the SFU
+    // wants another offer, which needs a /api/sfu/renegotiate route.
+    console.warn("SFU requested immediate renegotiation");
   }
 }
-
-// ---------- sound (browsers block audio until the student clicks) ----------
-
-el("soundBtn").addEventListener("click", async () => {
-  S.soundOn = !S.soundOn;
-  el("video").muted = !S.soundOn;
-  el("soundBtn").textContent = S.soundOn ? "Mute" : "Turn on sound";
-  if (S.soundOn) el("video").play().catch(() => {});
-});
-
-// ---------- full screen (always user-initiated; Escape still exits) ----------
-
-function enterFullScreen() {
-  const target = document.documentElement;
-  if (!document.fullscreenElement) target.requestFullscreen?.().catch(() => {});
-}
-
-el("forceEnterBtn").addEventListener("click", enterFullScreen);
-
-el("fsBtn").addEventListener("click", () => {
-  if (document.fullscreenElement) document.exitFullscreen();
-  else enterFullScreen();
-});
-
-document.addEventListener("fullscreenchange", () => {
-  el("fsBtn").textContent = document.fullscreenElement ? "Exit full screen" : "Full screen";
-  updateForceBanner();
-});
-
-// ---------- startup ----------
-
-(async function init() {
-  let code = null;
-  const fromUrl = new URLSearchParams(location.search).get("code");
-  if (fromUrl) code = fromUrl;
-  if (!code) {
-    try {
-      code = (await api("/api/classroom/active")).code;
-    } catch {
-      code = null;
-    }
-  }
-  if (!code) code = localStorage.getItem("cb_code");
-
-  if (code && (await joinByCode(code))) return;
-
-  setConn("No classroom selected", "idle");
-  showScreen("waiting");
-})();
-
-// ---------- teacher shortcut ----------
-// Press T (when not typing in a box) to open the teacher sign-in.
-document.addEventListener("keydown", (e) => {
-  const typing = e.target.closest?.("input, textarea, select");
-  if (!typing && (e.key === "t" || e.key === "T")) location.href = "/teacher";
-});

@@ -1,45 +1,47 @@
 // src/sfu.ts
-// Thin wrapper around the Cloudflare Realtime SFU REST API.
+const SFU_BASE = "https://rtc.live.cloudflare.com/v1/apps";
 
-type Env = any;
+export class SfuError extends Error {
+  status: number;
+  method: string;
+  path: string;
 
-export class SfuConfigError extends Error {}
-
-function requireConfig(env: Env): { appId: string; secret: string } {
-  const appId = String(env.SFU_APP_ID || "").trim();
-  const secret = String(env.SFU_APP_SECRET || "").trim();
-
-  if (!appId) {
-    throw new SfuConfigError("SFU_APP_ID is not set. Add it to [vars] in wrangler.json and redeploy.");
+  constructor(method: string, path: string, status: number, detail: string) {
+    super(`Realtime SFU ${method} ${path} failed (${status}): ${detail}`);
+    this.name = "SfuError";
+    this.method = method;
+    this.path = path;
+    this.status = status;
   }
-  if (!secret) {
-    throw new SfuConfigError("SFU_APP_SECRET is not set. Run: npx wrangler secret put SFU_APP_SECRET");
-  }
-  if (!/^[0-9a-f]{32}$/i.test(appId)) {
-    throw new SfuConfigError(
-      "SFU_APP_ID does not look like an SFU app ID (expected 32 hex characters). Got: " + appId
-    );
-  }
-  if (/\s/.test(secret)) {
-    throw new SfuConfigError(
-      "SFU_APP_SECRET contains whitespace - it was almost certainly pasted with a trailing newline. " +
-      "Re-run: npx wrangler secret put SFU_APP_SECRET"
-    );
-  }
-
-  return { appId, secret };
 }
 
-export async function sfu(env: Env, path: string, init: RequestInit = {}): Promise<any> {
-  const { appId, secret } = requireConfig(env);
+interface SfuEnv {
+  SFU_APP_ID: string;
+  SFU_APP_SECRET: string;
+}
 
-  const res = await fetch("https://rtc.live.cloudflare.com/v1/apps/" + appId + path, {
-    ...init,
+async function sfu<T = any>(
+  env: SfuEnv,
+  path: string,
+  method: string,
+  body?: unknown
+): Promise<T> {
+  if (!env.SFU_APP_ID || !env.SFU_APP_SECRET) {
+    throw new SfuError(
+      method,
+      path,
+      0,
+      "SFU_APP_ID and/or SFU_APP_SECRET are not set on this Worker"
+    );
+  }
+
+  const res = await fetch(`${SFU_BASE}/${env.SFU_APP_ID}${path}`, {
+    method,
     headers: {
+      Authorization: `Bearer ${env.SFU_APP_SECRET}`,
       "Content-Type": "application/json",
-      Authorization: "Bearer " + secret,
-      ...(init.headers || {}),
     },
+    body: body === undefined ? undefined : JSON.stringify(body),
   });
 
   const text = await res.text();
@@ -50,20 +52,29 @@ export async function sfu(env: Env, path: string, init: RequestInit = {}): Promi
     data = { raw: text };
   }
 
-  if (res.status === 401) {
-    throw new Error(
-      "Realtime SFU rejected the credentials (401). SFU_APP_ID and SFU_APP_SECRET do not belong to the " +
-      "same app, or the secret was rotated. Copy both values from the same app at " +
-      "dash.cloudflare.com > Realtime > Serverless SFU, then run: npx wrangler secret put SFU_APP_SECRET"
-    );
-  }
-
   if (!res.ok) {
-    throw new Error(
-      "Realtime SFU " + (init.method || "GET") + " " + path + " failed (" + res.status + "): " +
-      (data.errorDescription || data.errorCode || res.statusText)
-    );
+    const detail =
+      data?.errorDescription ??
+      data?.errorCode ??
+      data?.message ??
+      (text ? text.slice(0, 200) : "unknown");
+    throw new SfuError(method, path, res.status, String(detail));
   }
 
-  return data;
+  return data as T;
+}
+
+export async function newSession(env: SfuEnv): Promise<string> {
+  const data = await sfu<{ sessionId: string }>(env, "/sessions/new", "POST");
+  return data.sessionId;
+}
+
+export function addTracks(env: SfuEnv, sessionId: string, body: unknown) {
+  return sfu(env, `/sessions/${sessionId}/tracks/new`, "POST", body);
+}
+
+export function renegotiate(env: SfuEnv, sessionId: string, answer: unknown) {
+  return sfu(env, `/sessions/${sessionId}/renegotiate`, "PUT", {
+    sessionDescription: answer,
+  });
 }

@@ -1,4 +1,4 @@
-// src/classroom.ts
+// src/classroom.ts — one Durable Object per classroom code.
 
 /** How long a broadcast survives after the last teacher socket disappears. */
 const PUBLISHER_GRACE_MS = 15_000;
@@ -86,7 +86,6 @@ export class ClassroomRoom {
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
-    // Raw keepalive
     if (message === "ping") {
       ws.send("pong");
       return;
@@ -103,8 +102,7 @@ export class ClassroomRoom {
 
     if (!msg) return;
 
-    // JSON keepalive — the client sends {"type":"ping"} and previously never
-    // got a reply, which drove an ~11s reconnect loop and killed broadcasts.
+    // JSON keepalive — the client sends {"type":"ping"} and expects a reply.
     if (msg.type === "ping") {
       ws.send(JSON.stringify({ type: "pong" }));
       return;
@@ -125,7 +123,12 @@ export class ClassroomRoom {
     }
   }
 
-  async webSocketClose(ws: WebSocket, _code: number, _reason: string, _wasClean: boolean): Promise<void> {
+  async webSocketClose(
+    ws: WebSocket,
+    _code: number,
+    _reason: string,
+    _wasClean: boolean,
+  ): Promise<void> {
     await this.handleGone(ws);
   }
 
@@ -154,11 +157,13 @@ export class ClassroomRoom {
         }
       } else {
         try {
-          ws.send(JSON.stringify({
-            type: "teach:error",
-            deviceId: msg.deviceId,
-            message: "host not connected"
-          }));
+          ws.send(
+            JSON.stringify({
+              type: "teach:error",
+              deviceId: msg.deviceId,
+              message: "host not connected",
+            }),
+          );
         } catch {
           // dropped
         }
@@ -209,10 +214,10 @@ export class ClassroomRoom {
   /**
    * True when a teacher socket other than `exclude` is still connected.
    *
-   * The old check required an attachment matching live.sessionId, which only
-   * exists if the client sent a "publishing" frame on *that* socket. Every
-   * reconnect produced a fresh socket with no attachment, so the 15s alarm
-   * fired and killed the broadcast mid-lesson.
+   * Requiring an attachment that matches live.sessionId meant every reconnect
+   * produced a fresh socket with no attachment, so the grace alarm fired and
+   * killed the broadcast mid-lesson. An open teacher socket while a broadcast
+   * is live is the publisher.
    */
   async publisherConnected(exclude?: WebSocket): Promise<boolean> {
     const live: any = await this.ctx.storage.get("live");
@@ -245,7 +250,7 @@ export class ClassroomRoom {
       active: !!live,
       sessionId: live?.sessionId ?? null,
       trackName: live?.trackName ?? null,
-      viewers: this.ctx.getWebSockets("viewer").filter((ws) => ws !== exclude).length
+      viewers: this.ctx.getWebSockets("viewer").filter((ws) => ws !== exclude).length,
     };
   }
 
@@ -269,8 +274,10 @@ export class ClassroomRoom {
     if (live.broadcastId != null) {
       try {
         await this.env.DB.prepare(
-          "UPDATE broadcasts SET status = 'ended', ended_at = datetime('now') WHERE id = ?"
-        ).bind(live.broadcastId).run();
+          "UPDATE broadcasts SET status = 'ended', ended_at = datetime('now') WHERE id = ?",
+        )
+          .bind(live.broadcastId)
+          .run();
       } catch (err) {
         // Never let a DB hiccup leave the room stuck in "live".
         console.error("endBroadcast: failed to close broadcast row", err);

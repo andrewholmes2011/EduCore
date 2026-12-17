@@ -1,5 +1,11 @@
-// src/sfu.ts
+// src/sfu.ts — thin client for the Cloudflare Realtime SFU API.
+
 const SFU_BASE = "https://rtc.live.cloudflare.com/v1/apps";
+
+interface SfuEnv {
+  SFU_APP_ID: string;
+  SFU_APP_SECRET: string;
+}
 
 export class SfuError extends Error {
   status: number;
@@ -15,23 +21,18 @@ export class SfuError extends Error {
   }
 }
 
-interface SfuEnv {
-  SFU_APP_ID: string;
-  SFU_APP_SECRET: string;
-}
-
 async function sfu<T = any>(
   env: SfuEnv,
   path: string,
   method: string,
-  body?: unknown
+  body?: unknown,
 ): Promise<T> {
   if (!env.SFU_APP_ID || !env.SFU_APP_SECRET) {
     throw new SfuError(
       method,
       path,
       0,
-      "SFU_APP_ID and/or SFU_APP_SECRET are not set on this Worker"
+      "SFU_APP_ID and/or SFU_APP_SECRET are not set on this Worker",
     );
   }
 
@@ -73,8 +74,6 @@ export function addTracks(env: SfuEnv, sessionId: string, body: unknown) {
   return sfu(env, `/sessions/${sessionId}/tracks/new`, "POST", body);
 }
 
-export function renegotiate(env: SfuEnv, sessionId: string, answer: unknown) {
-  return sfu(env, `/sessions/${sessionId}/renegotiate`, "PUT", {
-    sessionDescription: answer,
-  });
+export function renegotiate(env: SfuEnv, sessionId: string, sessionDescription: unknown) {
+  return sfu(env, `/sessions/${sessionId}/renegotiate`, "PUT", { sessionDescription });
 }

@@ -3,6 +3,8 @@
 export const $ = (sel, root = document) => root.querySelector(sel);
 export const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
+export const CODE_RE = /^[A-Z2-9]{6}$/;
+
 export function escapeHtml(value) {
   return String(value ?? "").replace(/[&<>"']/g, (c) => ({
     "&": "&amp;",
@@ -54,6 +56,27 @@ export function makeLogger(el) {
     el.textContent += `[${time}] ${line}\n`;
     el.scrollTop = el.scrollHeight;
   };
+}
+
+/**
+ * Cloudflare's SFU is non-trickle: the SDP you POST must already contain ICE
+ * candidates, otherwise the SFU accepts the request but can never route media.
+ */
+export function waitForIceGathering(pc, timeoutMs = 3000) {
+  if (pc.iceGatheringState === "complete") return Promise.resolve();
+
+  return new Promise((resolve) => {
+    const finish = () => {
+      pc.removeEventListener("icegatheringstatechange", onChange);
+      clearTimeout(timer);
+      resolve();
+    };
+    const onChange = () => {
+      if (pc.iceGatheringState === "complete") finish();
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    pc.addEventListener("icegatheringstatechange", onChange);
+  });
 }
 
 /**
@@ -135,5 +158,3 @@ export function connectSocket(path, handlers = {}) {
     },
   };
 }
-
-export const CODE_RE = /^[A-Z2-9]{6}$/;

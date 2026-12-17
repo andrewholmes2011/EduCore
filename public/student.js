@@ -1,6 +1,13 @@
 // public/student.js
 
-import { $, api, makeBanner, connectSocket, CODE_RE } from "/common.js";
+import {
+  $,
+  api,
+  makeBanner,
+  connectSocket,
+  waitForIceGathering,
+  CODE_RE,
+} from "/common.js";
 
 const banner = makeBanner($("#banner"));
 
@@ -133,8 +140,18 @@ async function subscribe(publisherSessionId, trackName) {
   state.pc = pc;
 
   pc.addTransceiver("video", { direction: "recvonly" });
+  pc.addTransceiver("audio", { direction: "recvonly" });
+
+  let gotTrack = false;
+  const watchdog = setTimeout(() => {
+    if (!gotTrack) {
+      placeholder("Connected, but no video arrived. Ask your teacher to restart screen sharing.");
+    }
+  }, 12000);
 
   pc.ontrack = (ev) => {
+    gotTrack = true;
+    clearTimeout(watchdog);
     const video = $("#video");
     video.srcObject = ev.streams[0] ?? new MediaStream([ev.track]);
     video.play().catch(() => {});
@@ -158,14 +175,15 @@ async function subscribe(publisherSessionId, trackName) {
   const answer = await pc.createAnswer();
   await pc.setLocalDescription(answer);
 
+  // Non-trickle ICE: candidates must be in the SDP before it is posted.
+  await waitForIceGathering(pc);
+
   await api("/api/sfu/answer", {
     method: "POST",
     body: { code: state.code, sessionId: sub.sessionId, sdp: pc.localDescription.sdp },
   });
 
   if (sub.requiresImmediateRenegotiation) {
-    // A single screen track normally doesn't hit this. If it does, the SFU
-    // wants another offer, which needs a /api/sfu/renegotiate route.
     console.warn("SFU requested immediate renegotiation");
   }
 }

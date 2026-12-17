@@ -1,6 +1,14 @@
 // public/teacher.js
 
-import { $, api, escapeHtml, makeBanner, makeLogger, connectSocket } from "/common.js";
+import {
+  $,
+  api,
+  escapeHtml,
+  makeBanner,
+  makeLogger,
+  connectSocket,
+  waitForIceGathering,
+} from "/common.js";
 
 const banner = makeBanner($("#banner"));
 const log = makeLogger($("#log"));
@@ -183,7 +191,6 @@ function openSocket() {
     onMessage(msg) {
       if (msg.type !== "state") return;
       state.viewers = msg.viewers ?? 0;
-      // The room lost our broadcast — re-assert rather than give up.
       if (state.live && !msg.active && state.sessionId) {
         state.socket.send({ type: "publishing", sessionId: state.sessionId });
       }
@@ -233,19 +240,31 @@ async function startSharing() {
   const pc = new RTCPeerConnection();
   state.pc = pc;
 
-  const transceiver = pc.addTransceiver(videoTrack, { direction: "sendonly", streams: [stream] });
-  for (const audioTrack of stream.getAudioTracks()) {
-    pc.addTransceiver(audioTrack, { direction: "sendonly", streams: [stream] });
-  }
+  const videoTransceiver = pc.addTransceiver(videoTrack, {
+    direction: "sendonly",
+    streams: [stream],
+  });
+
+  const audioTransceivers = stream.getAudioTracks().map((track) =>
+    pc.addTransceiver(track, { direction: "sendonly", streams: [stream] }),
+  );
 
   const offer = await pc.createOffer();
   await pc.setLocalDescription(offer);
+
+  // Non-trickle ICE: candidates must be in the SDP before it is posted.
+  await waitForIceGathering(pc);
 
   let published;
   try {
     published = await api("/api/sfu/publish", {
       method: "POST",
-      body: { code, sdp: pc.localDescription.sdp, mid: transceiver.mid },
+      body: {
+        code,
+        sdp: pc.localDescription.sdp,
+        mid: videoTransceiver.mid,
+        audioMid: audioTransceivers[0]?.mid ?? undefined,
+      },
     });
   } catch (err) {
     await teardownPeer();

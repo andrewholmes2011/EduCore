@@ -1,9 +1,7 @@
-// This is a comment #1. 
-
 import { ClassroomRoom } from "./classroom";
 import { signToken, verifyToken, verifyPassword } from "./auth";
 import { newSession, addTracks, renegotiate, SfuError } from "./sfu";
-import type { Env } from "./types";
+import type { Env, Teacher } from "./types";
 
 export { ClassroomRoom };
 
@@ -11,12 +9,8 @@ const SESSION_TTL_SECONDS = 8 * 60 * 60;
 const CODE_RE = /^[A-Z2-9]{6}$/;
 const SESSION_ID_RE = /^[\w-]{8,128}$/;
 const TRACK_RE = /^screen-[\w-]{4,40}$/;
+const DEVICE_RE = /^[\w-]{1,64}$/;
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-
-interface Teacher {
-  id: number;
-  username: string;
-}
 
 // ---------- helpers ----------
 
@@ -29,19 +23,6 @@ function json(data: unknown, status = 200, extra: Record<string, string> = {}): 
 
 function fail(message: string, status = 400): Response {
   return json({ error: message }, status);
-}
-
-/**
- * Turns a Realtime SFU failure into a 502 that names the real cause
- * (status + errorDescription) instead of collapsing into a bare 500.
- * Anything that isn't an SfuError is rethrown to the top-level handler.
- */
-function sfuFailure(err: unknown): Response {
-  if (err instanceof SfuError) {
-    console.error("SFU call failed", err.status, err.method, err.path, err.message);
-    return json({ error: err.message, sfuStatus: err.status }, 502);
-  }
-  throw err;
 }
 
 async function readJson<T>(req: Request): Promise<Partial<T> | null> {
@@ -59,18 +40,33 @@ function randomCode(): string {
 }
 
 function excludedIps(env: Env): string[] {
-  return (env.EXCLUDED_IPS ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  return (env.EXCLUDED_IPS ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
 }
 
 function roomStub(env: Env, code: string) {
   return env.CLASSROOM.get(env.CLASSROOM.idFromName(code));
 }
 
+/** Turns a Realtime SFU failure into a 502 that names the real cause. */
+function sfuFailure(err: unknown): Response {
+  if (err instanceof SfuError) {
+    console.error("SFU call failed", err.status, err.method, err.path, err.message);
+    return json({ error: err.message, sfuStatus: err.status }, 502);
+  }
+  throw err;
+}
+
 /** Returns the signed-in teacher, or throws a 401 Response (caught in fetch()). */
 async function teacher(req: Request, env: Env): Promise<Teacher> {
   const match = (req.headers.get("Cookie") ?? "").match(/(?:^|;\s*)cb_session=([^;]+)/);
   if (match) {
-    const session = await verifyToken<{ tid: number; exp: number }>(match[1], env.SESSION_SECRET);
+    const session = await verifyToken<{ tid: number; exp: number }>(
+      match[1],
+      env.SESSION_SECRET,
+    );
     if (session) {
       const row = await env.DB.prepare("SELECT id, username FROM teachers WHERE id = ?")
         .bind(session.tid)
@@ -87,6 +83,33 @@ async function ownedClassroom(env: Env, teacherId: number, code: string) {
     .first<{ id: number; code: string; name: string }>();
 }
 
+// ---------- auth ----------
+
+async function login(req: Request, env: Env): Promise<Response> {
+  const body = await readJson<{ username: string; password: string }>(req);
+  const username = body?.username?.trim();
+  const password = body?.password ?? "";
+
+  if (!username || !password) return fail("Username and password are required");
+
+  const row = await env.DB.prepare(
+    "SELECT id, username, password_hash FROM teachers WHERE username = ?",
+  )
+    .bind(username)
+    .first<{ id: number; username: string; password_hash: string }>();
+
+  if (!row || !(await verifyPassword(password, row.password_hash))) {
+    return fail("Invalid username or password", 401);
+  }
+
+  const exp = Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS;
+  const token = await signToken({ tid: row.id, exp }, env.SESSION_SECRET);
+
+  return json({ teacher: { id: row.id, username: row.username } }, 200, {
+    "Set-Cookie": `cb_session=${token}; Path=/; Max-Age=${SESSION_TTL_SECONDS}; HttpOnly; Secure; SameSite=Strict`,
+  });
+}
+
 // ---------- routes ----------
 
 async function handleApi(req: Request, env: Env, url: URL): Promise<Response> {
@@ -95,11 +118,13 @@ async function handleApi(req: Request, env: Env, url: URL): Promise<Response> {
 
   // Auth
   if (p === "/api/auth/login" && m === "POST") return login(req, env);
+
   if (p === "/api/auth/logout" && m === "POST") {
     return json({ ok: true }, 200, {
       "Set-Cookie": "cb_session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict",
     });
   }
+
   if (p === "/api/auth/me" && m === "GET") {
     return json({ teacher: await teacher(req, env) });
   }
@@ -118,12 +143,14 @@ async function handleApi(req: Request, env: Env, url: URL): Promise<Response> {
     const body = await readJson<{ name: string }>(req);
     const name = body?.name?.trim();
     if (!name || name.length > 80) return fail("Classroom name is required (max 80 characters)");
+
     const code = randomCode();
     await env.DB.prepare("INSERT INTO classrooms (code, name, teacher_id) VALUES (?, ?, ?)")
       .bind(code, name, t.id)
       .run();
     return json({ code, name }, 201);
   }
+
   if (p === "/api/classroom/mine" && m === "GET") {
     const t = await teacher(req, env);
     const { results } = await env.DB.prepare(
@@ -134,20 +161,49 @@ async function handleApi(req: Request, env: Env, url: URL): Promise<Response> {
     return json({ classrooms: results });
   }
 
+  // Delete a classroom (teacher)
+  const del = p.match(/^\/api\/classroom\/([A-Z2-9]{6})$/);
+  if (del && m === "DELETE") {
+    const t = await teacher(req, env);
+    const c = await ownedClassroom(env, t.id, del[1]);
+    if (!c) return fail("Classroom not found", 404);
+
+    await roomStub(env, c.code).fetch("https://room/stop", { method: "POST" });
+    await env.DB.prepare("DELETE FROM devices WHERE classroom_id = ?").bind(c.id).run();
+    await env.DB.prepare("DELETE FROM broadcasts WHERE classroom_id = ?").bind(c.id).run();
+    await env.DB.prepare("DELETE FROM classrooms WHERE id = ?").bind(c.id).run();
+    return json({ ok: true });
+  }
+
   // Classroom by code (public) and student join/websocket
   const cm = p.match(/^\/api\/classroom\/([A-Z2-9]{6})(\/ws|\/join)?$/);
   if (cm) {
     const code = cm[1];
     const sub = cm[2];
+
     const room = await env.DB.prepare("SELECT code, name, active FROM classrooms WHERE code = ?")
       .bind(code)
-      .first();
+      .first<{ code: string; name: string; active: number }>();
     if (!room) return fail("Classroom not found", 404);
-    if (!sub && m === "GET") return json(room);
+
+    if (!sub && m === "GET") {
+      const ip = req.headers.get("CF-Connecting-IP") ?? "";
+      return json({ ...room, excluded: excludedIps(env).includes(ip) });
+    }
+
     if (sub === "/join" && m === "POST") return json({ ok: true, ...room });
+
     if (sub === "/ws" && m === "GET") {
       const h = new Headers(req.headers);
-      h.set("X-Role", "viewer");
+      const role = url.searchParams.get("role") === "agent" ? "agent" : "viewer";
+      h.set("X-Role", role);
+
+      if (role === "agent") {
+        const device = url.searchParams.get("device") ?? "";
+        if (!DEVICE_RE.test(device)) return fail("Invalid device id", 400);
+        h.set("X-Device", device);
+      }
+
       return roomStub(env, code).fetch("https://room/ws", { headers: h });
     }
   }
@@ -158,6 +214,7 @@ async function handleApi(req: Request, env: Env, url: URL): Promise<Response> {
     const t = await teacher(req, env);
     const c = await ownedClassroom(env, t.id, tw[1]);
     if (!c) return fail("Classroom not found", 404);
+
     const h = new Headers(req.headers);
     h.set("X-Role", "teacher");
     return roomStub(env, c.code).fetch("https://room/ws", { headers: h });
@@ -166,16 +223,23 @@ async function handleApi(req: Request, env: Env, url: URL): Promise<Response> {
   // Broadcast (teacher)
   if (p === "/api/sfu/publish" && m === "POST") {
     const t = await teacher(req, env);
-    const b = await readJson<{ code: string; sdp: string; mid: string }>(req);
-    if (!b || !CODE_RE.test(b.code ?? "") || !b.sdp || !b.mid) return fail("Invalid publish request");
-    if (!(await ownedClassroom(env, t.id, b.code))) return fail("Classroom not found", 404);
+    const b = await readJson<{ code: string; sdp: string; mid: string; audioMid?: string }>(req);
+    if (!b || !CODE_RE.test(b.code ?? "") || !b.sdp || !b.mid) {
+      return fail("Invalid publish request");
+    }
+    if (!(await ownedClassroom(env, t.id, b.code!))) return fail("Classroom not found", 404);
 
     const trackName = `screen-${crypto.randomUUID().slice(0, 8)}`;
+    const tracks: any[] = [{ location: "local", trackName, mid: b.mid }];
+    if (b.audioMid) {
+      tracks.push({ location: "local", trackName: `${trackName}-audio`, mid: b.audioMid });
+    }
+
     try {
       const sessionId = await newSession(env);
       const res = await addTracks(env, sessionId, {
         sessionDescription: { type: "offer", sdp: b.sdp },
-        tracks: [{ location: "local", trackName, mid: b.mid }],
+        tracks,
       });
       return json({ sessionId, trackName, sessionDescription: res.sessionDescription });
     } catch (err) {
@@ -186,9 +250,15 @@ async function handleApi(req: Request, env: Env, url: URL): Promise<Response> {
   if (p === "/api/broadcast/start" && m === "POST") {
     const t = await teacher(req, env);
     const b = await readJson<{ code: string; sessionId: string; trackName: string }>(req);
-    if (!b || !CODE_RE.test(b.code ?? "") || !SESSION_ID_RE.test(b.sessionId ?? "") || !TRACK_RE.test(b.trackName ?? "")) {
+    if (
+      !b ||
+      !CODE_RE.test(b.code ?? "") ||
+      !SESSION_ID_RE.test(b.sessionId ?? "") ||
+      !TRACK_RE.test(b.trackName ?? "")
+    ) {
       return fail("Invalid broadcast request");
     }
+
     const c = await ownedClassroom(env, t.id, b.code!);
     if (!c) return fail("Classroom not found", 404);
 
@@ -197,6 +267,7 @@ async function handleApi(req: Request, env: Env, url: URL): Promise<Response> {
     )
       .bind(c.id, t.id)
       .run();
+
     const res = await roomStub(env, c.code).fetch("https://room/start", {
       method: "POST",
       body: JSON.stringify({
@@ -213,6 +284,7 @@ async function handleApi(req: Request, env: Env, url: URL): Promise<Response> {
     const b = await readJson<{ code: string }>(req);
     const c = b && CODE_RE.test(b.code ?? "") ? await ownedClassroom(env, t.id, b.code!) : null;
     if (!c) return fail("Classroom not found", 404);
+
     await roomStub(env, c.code).fetch("https://room/stop", { method: "POST" });
     return json({ ok: true });
   }
@@ -228,12 +300,21 @@ async function handleApi(req: Request, env: Env, url: URL): Promise<Response> {
   // SFU signaling (student subscribe/answer is public but only for the live publisher session)
   if (p === "/api/sfu/subscribe" && m === "POST") {
     const b = await readJson<{ code: string; publisherSessionId: string; trackName: string }>(req);
-    if (!b || !CODE_RE.test(b.code ?? "") || !SESSION_ID_RE.test(b.publisherSessionId ?? "") || !TRACK_RE.test(b.trackName ?? "")) {
+    if (
+      !b ||
+      !CODE_RE.test(b.code ?? "") ||
+      !SESSION_ID_RE.test(b.publisherSessionId ?? "") ||
+      !TRACK_RE.test(b.trackName ?? "")
+    ) {
       return fail("Invalid subscribe request");
     }
+
     const state = await roomStub(env, b.code!)
       .fetch("https://room/state")
-      .then((r) => r.json<{ active: boolean; sessionId: string | null; trackName: string | null }>());
+      .then((r) =>
+        r.json<{ active: boolean; sessionId: string | null; trackName: string | null }>(),
+      );
+
     if (!state.active || state.sessionId !== b.publisherSessionId || state.trackName !== b.trackName) {
       return fail("No matching active broadcast", 409);
     }
@@ -258,6 +339,7 @@ async function handleApi(req: Request, env: Env, url: URL): Promise<Response> {
     if (!b || !CODE_RE.test(b.code ?? "") || !SESSION_ID_RE.test(b.sessionId ?? "") || !b.sdp) {
       return fail("Invalid answer request");
     }
+
     try {
       await renegotiate(env, b.sessionId!, { type: "answer", sdp: b.sdp });
       return json({ ok: true });
@@ -282,29 +364,58 @@ async function handleApi(req: Request, env: Env, url: URL): Promise<Response> {
   if (p === "/api/devices/register" && m === "POST") {
     const t = await teacher(req, env);
     const b = await readJson<{ classroomCode: string; displayName: string; ipAddress?: string }>(req);
-    const c = b && CODE_RE.test(b.classroomCode ?? "") ? await ownedClassroom(env, t.id, b.classroomCode!) : null;
+    const c =
+      b && CODE_RE.test(b.classroomCode ?? "")
+        ? await ownedClassroom(env, t.id, b.classroomCode!)
+        : null;
     if (!c) return fail("Classroom not found", 404);
-    const name = b!.displayName?.trim();
-    if (!name || name.length > 80) return fail("displayName is required (max 80 characters)");
-    const ip = b!.ipAddress?.trim() || null;
-    const excluded = ip !== null && excludedIps(env).includes(ip) ? 1 : 0;
-    await env.DB.prepare(
-      "INSERT INTO devices (classroom_id, display_name, ip_address, is_excluded) VALUES (?, ?, ?, ?)",
+
+    const displayName = b?.displayName?.trim();
+    if (!displayName || displayName.length > 80) {
+      return fail("Display name is required (max 80 characters)");
+    }
+
+    const ip = b?.ipAddress?.trim() || req.headers.get("CF-Connecting-IP") || null;
+
+    const existing = await env.DB.prepare(
+      "SELECT id FROM devices WHERE classroom_id = ? AND display_name = ?",
     )
-      .bind(c.id, name, ip, excluded)
+      .bind(c.id, displayName)
+      .first<{ id: number }>();
+
+    if (existing) {
+      await env.DB.prepare(
+        "UPDATE devices SET ip_address = ?, last_seen = datetime('now') WHERE id = ?",
+      )
+        .bind(ip, existing.id)
+        .run();
+      return json({ id: existing.id, displayName });
+    }
+
+    const inserted = await env.DB.prepare(
+      "INSERT INTO devices (classroom_id, display_name, ip_address) VALUES (?, ?, ?)",
+    )
+      .bind(c.id, displayName, ip)
       .run();
-    return json({ ok: true, excluded: excluded === 1 }, 201);
+
+    return json({ id: inserted.meta.last_row_id, displayName }, 201);
   }
 
   const dm = p.match(/^\/api\/devices\/(\d+)\/exclude$/);
   if (dm && m === "POST") {
     const t = await teacher(req, env);
     const b = await readJson<{ excluded: boolean }>(req);
-    await env.DB.prepare(
-      `UPDATE devices SET is_excluded = ?
-        WHERE id = ? AND classroom_id IN (SELECT id FROM classrooms WHERE teacher_id = ?)`,
+
+    const row = await env.DB.prepare(
+      `SELECT d.id FROM devices d JOIN classrooms c ON c.id = d.classroom_id
+        WHERE d.id = ? AND c.teacher_id = ?`,
     )
-      .bind(b?.excluded ? 1 : 0, Number(dm[1]), t.id)
+      .bind(Number(dm[1]), t.id)
+      .first<{ id: number }>();
+    if (!row) return fail("Device not found", 404);
+
+    await env.DB.prepare("UPDATE devices SET is_excluded = ? WHERE id = ?")
+      .bind(b?.excluded ? 1 : 0, row.id)
       .run();
     return json({ ok: true });
   }
@@ -312,33 +423,17 @@ async function handleApi(req: Request, env: Env, url: URL): Promise<Response> {
   return fail("Not found", 404);
 }
 
-async function login(req: Request, env: Env): Promise<Response> {
-  const body = await readJson<{ username: string; password: string }>(req);
-  if (!body?.username || !body?.password) return fail("Username and password are required", 400);
-
-  const row = await env.DB.prepare("SELECT id, username, password_hash FROM teachers WHERE username = ?")
-    .bind(body.username)
-    .first<Teacher & { password_hash: string }>();
-  if (!row || !(await verifyPassword(body.password, row.password_hash))) {
-    return fail("Invalid username or password", 401);
-  }
-
-  const exp = Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS;
-  const token = await signToken({ tid: row.id, exp }, env.SESSION_SECRET);
-  return json({ teacher: { id: row.id, username: row.username } }, 200, {
-    "Set-Cookie": `cb_session=${token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${SESSION_TTL_SECONDS}`,
-  });
-}
-
 // ---------- entry ----------
 
 export default {
-  async fetch(req: Request, env: Env): Promise<Response> {
+  async fetch(req: Request, env: Env, _ctx: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);
+
     try {
-      if (url.pathname.startsWith("/api/")) return await handleApi(req, env, url);
-      // Only /api/* reaches the Worker (see run_worker_first); anything else is a static asset miss.
-      return new Response("Not found", { status: 404 });
+      if (url.pathname.startsWith("/api/")) {
+        return await handleApi(req, env, url);
+      }
+      return await env.ASSETS.fetch(req);
     } catch (err) {
       if (err instanceof Response) return err;
       console.error("Unhandled error", err);

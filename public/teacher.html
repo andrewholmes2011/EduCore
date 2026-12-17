@@ -38,6 +38,9 @@
             <span>Student access code</span>
             <strong id="accessCode">—</strong>
           </div>
+          <div class="actions">
+            <button id="deleteBtn" class="btn danger" type="button" disabled>Delete classroom</button>
+          </div>
         </div>
 
         <div class="card">
@@ -50,7 +53,10 @@
             <button id="startBtn" class="btn primary" type="button" disabled>Start screen sharing</button>
             <button id="stopBtn" class="btn danger" type="button" disabled>End broadcast</button>
           </div>
-          <p class="hint">Choose your entire screen, a single window, or a browser tab when prompted. Browsers require HTTPS.</p>
+          <div class="actions">
+            <button id="forceBtn" class="btn ghost" type="button" disabled>Enable Forced Screen</button>
+          </div>
+          <p class="hint">Pick your entire screen, a window, or a browser tab. To include sound, tick "Share audio" in the picker (entire screen or a tab). Browsers require HTTPS.</p>
           <p id="errorBox" class="error" role="alert"></p>
         </div>
       </div>

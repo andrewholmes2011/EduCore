@@ -1,5 +1,5 @@
 import { ClassroomRoom } from "./classroom";
-import { signToken, verifyToken, verifyPassword } from "./auth";
+import { signToken, verifyToken, verifyPassword, hashPassword } from "./auth";
 import { newSession, addTracks, renegotiate } from "./sfu";
 import type { Env } from "./types";
 
@@ -14,6 +14,7 @@ const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 interface Teacher {
   id: number;
   username: string;
+  is_admin: number;
 }
 
 function json(data: unknown, status = 200, extra: Record<string, string> = {}): Response {
@@ -54,13 +55,18 @@ async function teacher(req: Request, env: Env): Promise<Teacher> {
   if (match) {
     const session = await verifyToken<{ tid: number; exp: number }>(match[1], env.SESSION_SECRET);
     if (session) {
-      const row = await env.DB.prepare("SELECT id, username FROM teachers WHERE id = ?")
+      const row = await env.DB.prepare("SELECT id, username, is_admin FROM teachers WHERE id = ?")
         .bind(session.tid)
         .first<Teacher>();
       if (row) return row;
     }
   }
   throw fail("Teacher sign-in required", 401);
+}
+
+/** Any signed-in teacher can manage teacher accounts. */
+async function admin(req: Request, env: Env): Promise<Teacher> {
+  return teacher(req, env);
 }
 
 async function ownedClassroom(env: Env, teacherId: number, code: string) {
@@ -84,7 +90,34 @@ async function handleApi(req: Request, env: Env, url: URL): Promise<Response> {
     return json({ teacher: await teacher(req, env) });
   }
 
-  // Classrooms (public)
+  // Teacher accounts (any signed-in teacher)
+  if (p === "/api/teachers" && m === "GET") {
+    await admin(req, env);
+    const { results } = await env.DB.prepare(
+      "SELECT username, is_admin, created_at FROM teachers ORDER BY username",
+    ).all();
+    return json({ teachers: results });
+  }
+
+  if (p === "/api/teachers" && m === "POST") {
+    await admin(req, env);
+    const b = await readJson<{ username: string; password: string }>(req);
+    const username = (b?.username ?? "").trim().toLowerCase();
+    const password = b?.password ?? "";
+    if (!/^[a-z0-9._-]{3,40}$/.test(username)) {
+      return fail("Username must be 3 to 40 characters: letters, numbers, dot, dash, or underscore");
+    }
+    if (password.length < 12) return fail("Password must be at least 12 characters");
+    const hash = await hashPassword(password);
+    try {
+      await env.DB.prepare("INSERT INTO teachers (username, password_hash, is_admin) VALUES (?, ?, 0)")
+        .bind(username, hash)
+        .run();
+    } catch {
+      return fail("That username already exists", 409);
+    }
+    return json({ ok: true, username }, 201);
+  }
 
   // Classrooms (teacher)
   if (p === "/api/classroom/create" && m === "POST") {
@@ -98,6 +131,7 @@ async function handleApi(req: Request, env: Env, url: URL): Promise<Response> {
       .run();
     return json({ code, name }, 201);
   }
+
   if (p === "/api/classroom/mine" && m === "GET") {
     const t = await teacher(req, env);
     const { results } = await env.DB.prepare(
@@ -334,8 +368,8 @@ async function login(req: Request, env: Env): Promise<Response> {
   const body = await readJson<{ username: string; password: string }>(req);
   if (!body?.username || !body?.password) return fail("Username and password are required", 400);
 
-  const row = await env.DB.prepare("SELECT id, username, password_hash FROM teachers WHERE username = ?")
-    .bind(body.username)
+  const row = await env.DB.prepare("SELECT id, username, is_admin, password_hash FROM teachers WHERE username = ?")
+    .bind(body.username.trim().toLowerCase())
     .first<Teacher & { password_hash: string }>();
   if (!row || !(await verifyPassword(body.password, row.password_hash))) {
     return fail("Invalid username or password", 401);

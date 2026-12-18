@@ -66,3 +66,11 @@ export async function verifyPassword(password: string, stored: string): Promise<
   const derived = await derive(password, fromB64u(saltB64), iterations);
   return constantTimeEqual(derived, fromB64u(hashB64));
 }
+
+/** Creates a stored hash in the same format verifyPassword() reads. */
+export async function hashPassword(password: string): Promise<string> {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iterations = 100_000;
+  const hash = await derive(password, salt, iterations);
+  return `pbkdf2$${iterations}$${toB64u(salt)}$${toB64u(hash)}`;
+}

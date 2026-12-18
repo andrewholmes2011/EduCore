@@ -1,5 +1,4 @@
-// Teacher account management. Only the administrator account can add teachers.
-// The server enforces this on every request; this page only hides the form for everyone else.
+// Teacher account management. Any signed-in teacher can add another teacher.
 
 const el = (id) => document.getElementById(id);
 
@@ -16,7 +15,7 @@ async function loadTeachers() {
   list.innerHTML = "";
   for (const t of teachers) {
     const li = document.createElement("li");
-    li.textContent = t.is_admin ? `${t.username} (administrator)` : t.username;
+    li.textContent = t.username;
     list.appendChild(li);
   }
 }
@@ -39,17 +38,12 @@ el("addForm").addEventListener("submit", async (e) => {
 });
 
 (async function init() {
-  let me;
   try {
-    ({ teacher: me } = await api("/api/auth/me"));
+    await api("/api/auth/me");
   } catch {
     showMessage("Sign in first", "Open /teacher and sign in with your teacher account, then return to this page.");
     return;
   }
-  if (!me.is_admin) {
-    showMessage("Administrator only", "Only the administrator account can add teachers.");
-    return;
-  }
   el("adminView").classList.remove("hidden");
   await loadTeachers();
-})();
+})(); 

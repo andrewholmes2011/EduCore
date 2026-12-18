@@ -92,6 +92,7 @@ function connect() {
     if (e.data === "pong") return;
     const msg = JSON.parse(e.data);
     if (msg.type === "interact") return; // poll and hands messages are handled by interact-student.js
+    if (msg.type !== "state") return; // only broadcast status changes the screen
     handleState(msg);
   };
 

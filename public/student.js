@@ -16,6 +16,7 @@ const S = {
   audioTrackName: null,
   force: false,
   soundOn: false,
+  audioAllowed: true,
   resubTimer: null,
 };
 
@@ -41,6 +42,18 @@ function showNotice(text) {
 function updateForceBanner() {
   const show = S.force && !document.fullscreenElement;
   el("forceBanner").classList.toggle("hidden", !show);
+}
+
+// The teacher can switch audio off for everyone, or for this device only.
+function setAudioAllowed(allowed) {
+  S.audioAllowed = allowed;
+  el("video").muted = !(S.soundOn && S.audioAllowed);
+  el("soundBtn").disabled = !allowed;
+  el("soundBtn").textContent = allowed
+    ? S.soundOn
+      ? "Mute"
+      : "Turn on sound"
+    : "Audio disabled by teacher";
 }
 
 // ---------- joining ----------
@@ -91,13 +104,39 @@ function connect() {
   ws.onmessage = (e) => {
     if (e.data === "pong") return;
     const msg = JSON.parse(e.data);
+
     if (msg.type === "interact") return; // poll and hands messages are handled by interact-student.js
+
+    if (msg.type === "audio") {
+      setAudioAllowed(!!msg.enabled);
+      return;
+    }
+
+    if (msg.type === "move") {
+      // The teacher moved this device to another classroom.
+      location.href = "/join=" + msg.code;
+      return;
+    }
+
     if (msg.type !== "state") return; // only broadcast status changes the screen
     handleState(msg);
   };
 
-  ws.onclose = () => {
+  ws.onclose = (e) => {
     clearInterval(S.pingTimer);
+
+    if (e.code === 4001) {
+      // Removed by the teacher: stop reconnecting and go back to the waiting screen.
+      tearDownPeer();
+      S.publisher = null;
+      S.trackName = null;
+      S.audioTrackName = null;
+      setConn("Disconnected", "warn");
+      showScreen("waiting");
+      showNotice("Your teacher disconnected this device. Ask them to let you back in.");
+      return;
+    }
+
     setConn("Reconnecting…", "warn");
     const delay = Math.min(1000 * 2 ** S.wsRetry, 10000);
     S.wsRetry += 1;
@@ -162,7 +201,7 @@ async function subscribe() {
   S.pc = pc;
   S.media = new MediaStream();
   el("video").srcObject = S.media;
-  el("video").muted = !S.soundOn;
+  el("video").muted = !(S.soundOn && S.audioAllowed);
 
   pc.ontrack = (e) => {
     // Play frames as they arrive instead of buffering them to smooth out jitter.
@@ -207,8 +246,9 @@ async function subscribe() {
 // ---------- sound (browsers block audio until the student clicks) ----------
 
 el("soundBtn").addEventListener("click", async () => {
+  if (!S.audioAllowed) return;
   S.soundOn = !S.soundOn;
-  el("video").muted = !S.soundOn;
+  el("video").muted = !(S.soundOn && S.audioAllowed);
   el("soundBtn").textContent = S.soundOn ? "Mute" : "Turn on sound";
   if (S.soundOn) el("video").play().catch(() => {});
 });
@@ -247,7 +287,7 @@ showScreen("waiting");
     const input =
       document.querySelector("#codeInput, #code, #classCode, #joinCode") ||
       [...document.querySelectorAll("input")].find((el) =>
-        /code/i.test((el.placeholder || "") + (el.name || "") + (el.id || ""))
+        /code/i.test((el.placeholder || "") + (el.name || "") + (el.id || "")),
       );
 
     if (!input) {
@@ -268,9 +308,7 @@ showScreen("waiting");
     } else {
       const btn =
         document.querySelector("#joinBtn, #joinButton, #connectBtn") ||
-        [...document.querySelectorAll("button")].find((b) =>
-          /join|connect|watch/i.test(b.textContent || "")
-        );
+        [...document.querySelectorAll("button")].find((b) => /join|connect|watch/i.test(b.textContent || ""));
       if (btn) btn.click();
       else console.warn("[autojoin] no join button found");
     }
@@ -284,5 +322,3 @@ showScreen("waiting");
     attempt();
   }
 })();
-
-

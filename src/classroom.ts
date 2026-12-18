@@ -2,7 +2,7 @@
 //  - the active broadcast (publisher session, video track, optional audio track)
 //  - the teacher's forced full-screen flag
 //  - the poll and raised-hands state (one vote or hand per browser ID)
-//  - a live device roster for the teacher
+//  - a live device roster for the teacher, with per-device nicknames and audio state
 //  - WebSocket fan-out so students never need to poll
 //  - an end-of-broadcast safety net if the teacher's publishing tab disappears
 
@@ -30,10 +30,20 @@ interface ViewerAttachment {
   bid: string;
 }
 
+interface RosterEntry {
+  device: string;
+  name: string | null;
+  voted: string | null;
+  hand: boolean;
+  audio: boolean;
+}
+
 const PUBLISHER_GRACE_MS = 15_000;
 const MAX_OPTIONS = 10;
 const MAX_OPTION_LENGTH = 12;
 const MAX_QUESTION_LENGTH = 200;
+const MAX_DEVICE_NAME = 40;
+const CODE_RE = /^[A-Z2-9]{6}$/;
 
 export class ClassroomRoom {
   constructor(
@@ -51,6 +61,8 @@ export class ClassroomRoom {
       const body = (await req.json()) as Live;
       await this.endBroadcast();
       await this.ctx.storage.put("live", { ...body, audioTrackName: body.audioTrackName ?? null });
+      // A new broadcast always starts with audio on.
+      await this.ctx.storage.put("audioOn", true);
       await this.notify();
       return Response.json({ ok: true });
     }
@@ -86,6 +98,16 @@ export class ClassroomRoom {
     }
 
     server.send(JSON.stringify(await this.snapshot()));
+
+    // Tell this viewer right away whether it is allowed to hear the broadcast.
+    if (role === "viewer") {
+      const a = server.deserializeAttachment() as ViewerAttachment | null;
+      const audioOn = (await this.ctx.storage.get<boolean>("audioOn")) ?? true;
+      const muted = (await this.ctx.storage.get<Record<string, true>>("audioMuted")) ?? {};
+      const allowed = audioOn && !(a?.bid && muted[a.bid]);
+      server.send(JSON.stringify({ type: "audio", enabled: allowed }));
+    }
+
     await this.notify(server);
     await this.pushInteract();
 
@@ -192,10 +214,117 @@ export class ClassroomRoom {
         break;
       }
 
+      // ---------- audio ----------
+
+      case "audio:global": {
+        const on = !!msg.enabled;
+        await this.ctx.storage.put("audioOn", on);
+        for (const ws of this.ctx.getWebSockets("viewer")) {
+          try {
+            ws.send(JSON.stringify({ type: "audio", enabled: on }));
+          } catch {
+            // socket closing; cleanup happens in webSocketClose
+          }
+        }
+        break;
+      }
+
+      case "device:audio": {
+        const bid = this.resolveDevice(msg.device);
+        if (!bid) return;
+        const muted = (await this.ctx.storage.get<Record<string, true>>("audioMuted")) ?? {};
+        if (msg.enabled) delete muted[bid];
+        else muted[bid] = true;
+        await this.ctx.storage.put("audioMuted", muted);
+        for (const ws of this.ctx.getWebSockets("viewer")) {
+          const a = ws.deserializeAttachment() as ViewerAttachment | null;
+          if (a?.bid === bid) {
+            try {
+              ws.send(JSON.stringify({ type: "audio", enabled: !!msg.enabled }));
+            } catch {
+              // socket closing
+            }
+          }
+        }
+        break;
+      }
+
+      // ---------- per-device management ----------
+
+      case "device:rename": {
+        const bid = this.resolveDevice(msg.device);
+        if (!bid) return;
+        const name = typeof msg.name === "string" ? msg.name.trim().slice(0, MAX_DEVICE_NAME) : "";
+        const names = (await this.ctx.storage.get<Record<string, string>>("names")) ?? {};
+        if (name) names[bid] = name;
+        else delete names[bid];
+        await this.ctx.storage.put("names", names);
+        break;
+      }
+
+      case "device:lower-hand": {
+        const bid = this.resolveDevice(msg.device);
+        if (!bid) return;
+        const hands = (await this.ctx.storage.get<Record<string, true>>("hands")) ?? {};
+        if (!hands[bid]) return;
+        delete hands[bid];
+        await this.ctx.storage.put("hands", hands);
+        break;
+      }
+
+      case "device:disconnect": {
+        const bid = this.resolveDevice(msg.device);
+        if (!bid) return;
+        for (const ws of this.ctx.getWebSockets("viewer")) {
+          const a = ws.deserializeAttachment() as ViewerAttachment | null;
+          if (a?.bid === bid) {
+            try {
+              // 4001 is the code the student page treats as "removed by teacher".
+              ws.close(4001, "removed by teacher");
+            } catch {
+              // already closing
+            }
+          }
+        }
+        const hands = (await this.ctx.storage.get<Record<string, true>>("hands")) ?? {};
+        if (hands[bid]) {
+          delete hands[bid];
+          await this.ctx.storage.put("hands", hands);
+        }
+        break;
+      }
+
+      case "device:move": {
+        const bid = this.resolveDevice(msg.device);
+        const code = typeof msg.code === "string" ? msg.code.trim().toUpperCase() : "";
+        if (!bid || !CODE_RE.test(code)) return;
+        for (const ws of this.ctx.getWebSockets("viewer")) {
+          const a = ws.deserializeAttachment() as ViewerAttachment | null;
+          if (a?.bid === bid) {
+            try {
+              ws.send(JSON.stringify({ type: "move", code }));
+            } catch {
+              // socket closing
+            }
+          }
+        }
+        break;
+      }
+
       default:
         return;
     }
     await this.pushInteract();
+  }
+
+  /** Maps a 6-character roster ID back to the full browser ID of a connected viewer. */
+  private resolveDevice(short: unknown): string | null {
+    if (typeof short !== "string") return null;
+    for (const ws of this.ctx.getWebSockets("viewer")) {
+      const a = ws.deserializeAttachment() as ViewerAttachment | null;
+      if (a?.bid && a.bid.slice(0, 6) === short) return a.bid;
+    }
+    return null;
   }
 
   // ---------- student actions (one vote and one hand per browser ID) ----------
@@ -235,7 +364,7 @@ export class ClassroomRoom {
   // ---------- fan-out ----------
 
   /**
-   * Sends poll and hands state.
+   * Sends poll, hands, and audio state.
    * Teachers get counts, the device roster, and short device IDs (never full browser IDs).
    * Students get results only when the teacher has shared them.
    */
@@ -244,9 +373,12 @@ export class ClassroomRoom {
     const votes = (await this.ctx.storage.get<Record<string, number>>("votes")) ?? {};
     const hands = (await this.ctx.storage.get<Record<string, true>>("hands")) ?? {};
     const handsOn = (await this.ctx.storage.get<boolean>("handsOn")) ?? false;
+    const names = (await this.ctx.storage.get<Record<string, string>>("names")) ?? {};
+    const muted = (await this.ctx.storage.get<Record<string, true>>("audioMuted")) ?? {};
+    const audioOn = (await this.ctx.storage.get<boolean>("audioOn")) ?? true;
     const counts = poll ? poll.options.map((_, i) => Object.values(votes).filter((v) => v === i).length) : [];
     const total = Object.keys(votes).length;
-    const roster = this.roster(poll, votes, hands);
+    const roster = this.roster(poll, votes, hands, names, muted);
 
     for (const ws of this.ctx.getWebSockets()) {
       try {
@@ -257,6 +389,7 @@ export class ClassroomRoom {
               poll: poll ? { ...poll, counts, total } : null,
               handsOn,
               handsRaised: Object.keys(hands).length,
+              audioOn,
               roster,
             }),
           );
@@ -280,6 +413,7 @@ export class ClassroomRoom {
               myVote,
               handsOn,
               myHand: !!(attachment?.bid && hands[attachment.bid]),
+              audioOn,
             }),
           );
         }
@@ -289,21 +423,25 @@ export class ClassroomRoom {
     }
   }
 
-  /** One entry per connected browser: short ID, vote label, and hand state. */
+  /** One entry per connected browser: short ID, nickname, vote label, hand and audio state. */
   private roster(
     poll: Poll | null,
     votes: Record<string, number>,
     hands: Record<string, true>,
-  ): Array<{ device: string; voted: string | null; hand: boolean }> {
-    const seen = new Map<string, { device: string; voted: string | null; hand: boolean }>();
+    names: Record<string, string>,
+    muted: Record<string, true>,
+  ): RosterEntry[] {
+    const seen = new Map<string, RosterEntry>();
     for (const ws of this.ctx.getWebSockets("viewer")) {
       const a = ws.deserializeAttachment() as ViewerAttachment | null;
       if (!a?.bid || seen.has(a.bid)) continue;
       const vote = a.bid in votes ? votes[a.bid] : null;
       seen.set(a.bid, {
         device: a.bid.slice(0, 6),
+        name: names[a.bid] ?? null,
         voted: vote !== null && poll ? poll.options[vote] : null,
         hand: !!hands[a.bid],
+        audio: !muted[a.bid],
       });
     }
     return [...seen.values()].sort((x, y) => x.device.localeCompare(y.device));
@@ -352,6 +490,7 @@ export class ClassroomRoom {
   private async snapshot(exclude?: WebSocket) {
     const live = await this.ctx.storage.get<Live>("live");
     const forceFullscreen = (await this.ctx.storage.get<boolean>("force")) ?? false;
+    const audioOn = (await this.ctx.storage.get<boolean>("audioOn")) ?? true;
     return {
       type: "state",
       active: !!live,
@@ -359,6 +498,7 @@ export class ClassroomRoom {
       trackName: live?.trackName ?? null,
       audioTrackName: live?.audioTrackName ?? null,
       forceFullscreen,
+      audioOn,
       viewers: this.ctx.getWebSockets("viewer").filter((ws) => ws !== exclude).length,
     };
   }

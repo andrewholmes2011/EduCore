@@ -1,7 +1,7 @@
 // One Durable Object per classroom code. It owns:
 //  - the active broadcast (publisher session, video track, optional audio track)
 //  - the teacher's forced full-screen flag
-//  - the poll and raised-hands state
+//  - the poll and raised-hands state (one vote or hand per browser ID)
 //  - WebSocket fan-out so students never need to poll
 //  - an end-of-broadcast safety net if the teacher's publishing tab disappears
 
@@ -22,6 +22,11 @@ interface Poll {
   options: string[];
   open: boolean;
   shareResults: boolean;
+}
+
+interface ViewerAttachment {
+  id: string;
+  bid: string;
 }
 
 const PUBLISHER_GRACE_MS = 15_000;
@@ -71,7 +76,13 @@ export class ClassroomRoom {
     const server = pair[1];
 
     this.ctx.acceptWebSocket(server, [role]);
-    if (role === "viewer") server.serializeAttachment({ id: crypto.randomUUID() });
+    if (role === "viewer") {
+      const attachment: ViewerAttachment = {
+        id: crypto.randomUUID(),
+        bid: req.headers.get("X-Browser-Id") ?? "",
+      };
+      server.serializeAttachment(attachment);
+    }
 
     server.send(JSON.stringify(await this.snapshot()));
     await this.notify(server);
@@ -179,11 +190,11 @@ export class ClassroomRoom {
     await this.pushInteract();
   }
 
-  // ---------- student actions ----------
+  // ---------- student actions (one vote and one hand per browser ID) ----------
 
   private async handleViewer(ws: WebSocket, msg: Record<string, unknown>): Promise<void> {
-    const id = (ws.deserializeAttachment() as { id?: string } | null)?.id;
-    if (!id) return;
+    const attachment = ws.deserializeAttachment() as ViewerAttachment | null;
+    if (!attachment?.bid) return; // no browser ID, so this connection can't vote or raise a hand
 
     switch (msg.type) {
       case "poll:vote": {
@@ -192,8 +203,8 @@ export class ClassroomRoom {
         const index = Number(msg.index);
         if (!Number.isInteger(index) || index < 0 || index >= poll.options.length) return;
         const votes = (await this.ctx.storage.get<Record<string, number>>("votes")) ?? {};
-        if (id in votes) return; // one answer per connection
-        votes[id] = index;
+        if (attachment.bid in votes) return;
+        votes[attachment.bid] = index;
         await this.ctx.storage.put("votes", votes);
         break;
       }
@@ -201,8 +212,8 @@ export class ClassroomRoom {
       case "hand:toggle": {
         if (!(await this.ctx.storage.get<boolean>("handsOn"))) return;
         const hands = (await this.ctx.storage.get<Record<string, true>>("hands")) ?? {};
-        if (hands[id]) delete hands[id];
-        else hands[id] = true;
+        if (hands[attachment.bid]) delete hands[attachment.bid];
+        else hands[attachment.bid] = true;
         await this.ctx.storage.put("hands", hands);
         break;
       }
@@ -236,8 +247,9 @@ export class ClassroomRoom {
             }),
           );
         } else {
-          const id = (ws.deserializeAttachment() as { id?: string } | null)?.id;
+          const attachment = ws.deserializeAttachment() as ViewerAttachment | null;
           const showResults = !!poll && poll.shareResults;
+          const myVote = attachment?.bid && attachment.bid in votes ? votes[attachment.bid] : null;
           ws.send(
             JSON.stringify({
               type: "interact",
@@ -251,9 +263,9 @@ export class ClassroomRoom {
                     total: showResults ? total : null,
                   }
                 : null,
-              myVote: id !== undefined && id in votes ? votes[id] : null,
+              myVote,
               handsOn,
-              myHand: !!(id && hands[id]),
+              myHand: !!(attachment?.bid && hands[attachment.bid]),
             }),
           );
         }

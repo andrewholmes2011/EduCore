@@ -9,6 +9,7 @@ const SESSION_TTL_SECONDS = 8 * 60 * 60;
 const CODE_RE = /^[A-Z2-9]{6}$/;
 const SESSION_ID_RE = /^[\w-]{8,128}$/;
 const TRACK_RE = /^(screen|audio)-[\w-]{4,40}$/;
+const BROWSER_ID_RE = /^[\w-]{8,64}$/;
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 interface Teacher {
@@ -156,6 +157,9 @@ async function handleApi(req: Request, env: Env, url: URL): Promise<Response> {
     if (sub === "/ws" && m === "GET") {
       const h = new Headers(req.headers);
       h.set("X-Role", "viewer");
+      // Browser ID from the student page, used for one vote and one hand per browser.
+      const bid = url.searchParams.get("bid") ?? "";
+      h.set("X-Browser-Id", BROWSER_ID_RE.test(bid) ? bid : "");
       return roomStub(env, code).fetch("https://room/ws", { headers: h });
     }
   }
@@ -171,7 +175,7 @@ async function handleApi(req: Request, env: Env, url: URL): Promise<Response> {
     return json({ ok: true });
   }
 
-  // Teacher websocket for live status and publishing heartbeat
+  // Teacher websocket for live status, publishing heartbeat, and poll/hands controls
   const tw = p.match(/^\/api\/teacher\/ws\/([A-Z2-9]{6})$/);
   if (tw && m === "GET") {
     const t = await teacher(req, env);

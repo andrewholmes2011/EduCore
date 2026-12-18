@@ -1,8 +1,19 @@
 // Student polls and raised hands. Uses its own WebSocket once the student has joined.
+// Each browser gets a random ID, so one browser can vote once and raise one hand.
 // Results are shown only when the teacher allows it.
 
 const $q = (id) => document.getElementById(id);
 const Q = { ws: null, code: null, retry: 0, timer: null, handsOn: false, myHand: false, myVote: null };
+
+// A random ID kept on this browser. It identifies the browser for voting and hands.
+function browserId() {
+  let id = localStorage.getItem("cb_bid");
+  if (!id) {
+    id = crypto.randomUUID();
+    localStorage.setItem("cb_bid", id);
+  }
+  return id;
+}
 
 function sendStudent(obj) {
   if (Q.ws && Q.ws.readyState === WebSocket.OPEN) Q.ws.send(JSON.stringify(obj));
@@ -24,7 +35,8 @@ function connectStudentInteract() {
   if (!code) return;
 
   const proto = location.protocol === "https:" ? "wss" : "ws";
-  const ws = new WebSocket(`${proto}://${location.host}/api/classroom/${code}/ws`);
+  const url = `${proto}://${location.host}/api/classroom/${code}/ws?bid=${encodeURIComponent(browserId())}`;
+  const ws = new WebSocket(url);
   Q.ws = ws;
   ws.onopen = () => {
     Q.retry = 0;
@@ -84,4 +96,4 @@ setInterval(() => {
 
 setInterval(() => {
   if (currentStudentCode() !== Q.code) connectStudentInteract();
-}, 1000);   
+}, 1000);

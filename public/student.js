@@ -88,10 +88,10 @@ function connect() {
     }, 25000);
   };
 
-    ws.onmessage = (e) => {
+  ws.onmessage = (e) => {
     if (e.data === "pong") return;
     const msg = JSON.parse(e.data);
-    if (msg.type === "interact") return; // ← ADD THIS LINE
+    if (msg.type === "interact") return; // poll and hands messages are handled by interact-student.js
     handleState(msg);
   };
 

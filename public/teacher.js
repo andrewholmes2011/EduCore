@@ -163,8 +163,8 @@ function connectTeacherSocket() {
 
   ws.onmessage = (e) => {
     const s = JSON.parse(e.data);
+    if (s.type === "interact") return; // poll and hands messages are handled by interact-teacher.js
     S.force = !!s.forceFullscreen;
-    if (s.type === "interact") return; // ← ADD THIS LINE
     renderForceButton();
     el("viewerCount").textContent = `${s.viewers} ${s.viewers === 1 ? "viewer" : "viewers"}`;
     if (S.stream) return;
@@ -282,21 +282,6 @@ async function startBroadcast() {
   }
 }
 
-// Ask the browser to use H.264 for this sender when it's available.
-function preferCodec(transceiver, mimeSubtype) {
-  if (!transceiver.setCodecPreferences || !RTCRtpSender.getCapabilities) return;
-  const caps = RTCRtpSender.getCapabilities("video");
-  if (!caps) return;
-  const want = `video/${mimeSubtype}`.toLowerCase();
-  const preferred = caps.codecs.filter((c) => c.mimeType.toLowerCase() === want);
-  const rest = caps.codecs.filter((c) => c.mimeType.toLowerCase() !== want);
-  if (preferred.length === 0) return;
-  try {
-    transceiver.setCodecPreferences([...preferred, ...rest]);
-  } catch {
-    // Browser refused the preference; keep the default codec.
-  }
-}
 // Sets bitrate and send priority on one outgoing stream. Runs after negotiation,
 // when the browser has created the encoder parameters.
 async function applySenderSettings(transceiver, maxBitrate, degradation) {
@@ -304,8 +289,6 @@ async function applySenderSettings(transceiver, maxBitrate, degradation) {
   const params = sender.getParameters();
   if (!params.encodings || params.encodings.length === 0) params.encodings = [{}];
   params.encodings[0].maxBitrate = maxBitrate;
-  params.encodings[0].scaleResolutionDownBy = 1;
-  params.encodings[0].maxFramerate = 60;
   params.encodings[0].priority = "high";
   params.encodings[0].networkPriority = "high";
   params.degradationPreference = degradation;

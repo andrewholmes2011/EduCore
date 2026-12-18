@@ -196,7 +196,6 @@ function sendPublishing() {
 async function startBroadcast() {
   showError("");
   if (!S.code) return;
-  preferCodec(videoTx, "H264");
 
   let stream;
   try {

@@ -236,3 +236,83 @@ document.addEventListener("fullscreenchange", () => {
 // Students always type the classroom code. Nothing is saved or auto-joined.
 setConn("Enter classroom code", "idle");
 showScreen("waiting");
+
+// ---- auto-join from /join=CODE ---- (append to end of student.js)
+(function () {
+  const CODE_RE = /^[A-Z2-9]{6}$/;
+
+  const codeFromUrl = () => {
+    const m = location.pathname.match(/^\/join=?\/?([A-Za-z2-9]{6})\/?$/);
+    return m ? m[1].toUpperCase() : null;
+  };
+
+  // reuse whatever browser id the rest of the app already uses
+  const browserId = () => {
+    for (const k of ["bid", "browserId", "browser_id", "studentId"]) {
+      const v = localStorage.getItem(k);
+      if (v && /^[\w-]{8,64}$/.test(v)) return v;
+    }
+    const id = crypto.randomUUID();
+    localStorage.setItem("bid", id);
+    return id;
+  };
+
+  async function autoJoin() {
+    const code = codeFromUrl();
+    if (!code || !CODE_RE.test(code)) return;
+
+    history.replaceState({}, "", "/"); // so a refresh doesn't re-join
+
+    const roomRes = await fetch(`/api/classroom/${code}`);
+    if (!roomRes.ok) return console.warn("[autojoin] classroom not found:", code);
+    const room = await roomRes.json();
+
+    const ws = new WebSocket(
+      `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}` +
+      `/api/classroom/${code}/ws?bid=${encodeURIComponent(browserId())}`
+    );
+
+    const state = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("no room state")), 10000);
+      ws.addEventListener("message", (e) => {
+        let msg; try { msg = JSON.parse(e.data); } catch { return; }
+        if (msg.type === "state") { clearTimeout(timer); resolve(msg); }
+      });
+      ws.addEventListener("error", () => { clearTimeout(timer); reject(new Error("socket failed")); });
+    });
+
+    if (!state.active) return console.warn("[autojoin] not broadcasting yet:", room.name);
+
+    const video = document.querySelector("#screen, #remoteVideo, #viewerVideo, video");
+    const pc = new RTCPeerConnection();
+    pc.ontrack = (e) => { if (video && e.streams[0]) video.srcObject = e.streams[0]; };
+
+    const subRes = await fetch("/api/sfu/subscribe", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        code,
+        publisherSessionId: state.sessionId,
+        trackName: state.trackName,
+        audioTrackName: state.audioTrackName,
+      }),
+    });
+    if (!subRes.ok) return console.warn("[autojoin] subscribe failed:", subRes.status);
+    const { sessionId, sessionDescription } = await subRes.json();
+
+    await pc.setRemoteDescription(sessionDescription);
+    const answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+
+    await fetch("/api/sfu/answer", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code, sessionId, sdp: answer.sdp }),
+    });
+
+    console.log("[autojoin] joined", room.name);
+  }
+
+  autoJoin().catch((err) => console.warn("[autojoin]", err));
+})();
+

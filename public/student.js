@@ -88,9 +88,11 @@ function connect() {
     }, 25000);
   };
 
-  ws.onmessage = (e) => {
+    ws.onmessage = (e) => {
     if (e.data === "pong") return;
-    handleState(JSON.parse(e.data));
+    const msg = JSON.parse(e.data);
+    if (msg.type === "interact") return; // ← ADD THIS LINE
+    handleState(msg);
   };
 
   ws.onclose = () => {

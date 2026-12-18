@@ -164,6 +164,7 @@ function connectTeacherSocket() {
   ws.onmessage = (e) => {
     const s = JSON.parse(e.data);
     S.force = !!s.forceFullscreen;
+    if (s.type === "interact") return; // ← ADD THIS LINE
     renderForceButton();
     el("viewerCount").textContent = `${s.viewers} ${s.viewers === 1 ? "viewer" : "viewers"}`;
     if (S.stream) return;

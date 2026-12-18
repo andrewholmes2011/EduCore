@@ -1,6 +1,7 @@
 // One Durable Object per classroom code. It owns:
 //  - the active broadcast (publisher session, video track, optional audio track)
-//  - the teacher's "forced full screen" flag
+//  - the teacher's forced full-screen flag
+//  - the poll and raised-hands state
 //  - WebSocket fan-out so students never need to poll
 //  - an end-of-broadcast safety net if the teacher's publishing tab disappears
 
@@ -15,7 +16,18 @@ interface Live {
   audioTrackName: string | null;
 }
 
+interface Poll {
+  id: string;
+  question: string;
+  options: string[];
+  open: boolean;
+  shareResults: boolean;
+}
+
 const PUBLISHER_GRACE_MS = 15_000;
+const MAX_OPTIONS = 10;
+const MAX_OPTION_LENGTH = 12;
+const MAX_QUESTION_LENGTH = 200;
 
 export class ClassroomRoom {
   constructor(
@@ -59,8 +71,11 @@ export class ClassroomRoom {
     const server = pair[1];
 
     this.ctx.acceptWebSocket(server, [role]);
+    if (role === "viewer") server.serializeAttachment({ id: crypto.randomUUID() });
+
     server.send(JSON.stringify(await this.snapshot()));
     await this.notify(server);
+    await this.pushInteract();
 
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -70,16 +85,25 @@ export class ClassroomRoom {
       ws.send("pong");
       return;
     }
-    if (typeof message === "string" && this.ctx.getTags(ws).includes("teacher")) {
-      try {
-        const msg = JSON.parse(message) as { type?: string; sessionId?: unknown };
-        if (msg.type === "publishing" && typeof msg.sessionId === "string") {
-          ws.serializeAttachment({ publishing: msg.sessionId });
-        }
-      } catch {
-        // ignore malformed messages
-      }
+    if (typeof message !== "string") return;
+
+    let msg: Record<string, unknown>;
+    try {
+      msg = JSON.parse(message) as Record<string, unknown>;
+    } catch {
+      return;
     }
+
+    if (this.ctx.getTags(ws)[0] === "teacher") {
+      if (msg.type === "publishing" && typeof msg.sessionId === "string") {
+        ws.serializeAttachment({ publishing: msg.sessionId });
+        return;
+      }
+      await this.handleTeacher(msg);
+      return;
+    }
+
+    await this.handleViewer(ws, msg);
   }
 
   async webSocketClose(ws: WebSocket): Promise<void> {
@@ -93,6 +117,153 @@ export class ClassroomRoom {
   async alarm(): Promise<void> {
     if (!(await this.publisherConnected())) await this.endBroadcast();
   }
+
+  // ---------- teacher commands ----------
+
+  private async handleTeacher(msg: Record<string, unknown>): Promise<void> {
+    switch (msg.type) {
+      case "poll:start": {
+        const question = typeof msg.question === "string" ? msg.question.trim() : "";
+        const rawOptions: unknown[] = Array.isArray(msg.options) ? msg.options : [];
+        const options = rawOptions
+          .filter((o): o is string => typeof o === "string")
+          .map((o) => o.trim())
+          .filter(Boolean);
+        if (!question || question.length > MAX_QUESTION_LENGTH) return;
+        if (options.length < 2 || options.length > MAX_OPTIONS) return;
+        if (options.some((o) => o.length > MAX_OPTION_LENGTH)) return;
+
+        const poll: Poll = {
+          id: crypto.randomUUID().slice(0, 8),
+          question,
+          options,
+          open: true,
+          shareResults: !!msg.shareResults,
+        };
+        await this.ctx.storage.put("poll", poll);
+        await this.ctx.storage.delete("votes");
+        break;
+      }
+
+      case "poll:share": {
+        const poll = await this.ctx.storage.get<Poll>("poll");
+        if (!poll) return;
+        poll.shareResults = !!msg.shareResults;
+        await this.ctx.storage.put("poll", poll);
+        break;
+      }
+
+      case "poll:end": {
+        const poll = await this.ctx.storage.get<Poll>("poll");
+        if (!poll) return;
+        poll.open = false;
+        await this.ctx.storage.put("poll", poll);
+        break;
+      }
+
+      case "hands:enable": {
+        const on = !!msg.on;
+        await this.ctx.storage.put("handsOn", on);
+        if (!on) await this.ctx.storage.delete("hands");
+        break;
+      }
+
+      case "hands:lower": {
+        await this.ctx.storage.delete("hands");
+        break;
+      }
+
+      default:
+        return;
+    }
+    await this.pushInteract();
+  }
+
+  // ---------- student actions ----------
+
+  private async handleViewer(ws: WebSocket, msg: Record<string, unknown>): Promise<void> {
+    const id = (ws.deserializeAttachment() as { id?: string } | null)?.id;
+    if (!id) return;
+
+    switch (msg.type) {
+      case "poll:vote": {
+        const poll = await this.ctx.storage.get<Poll>("poll");
+        if (!poll || !poll.open) return;
+        const index = Number(msg.index);
+        if (!Number.isInteger(index) || index < 0 || index >= poll.options.length) return;
+        const votes = (await this.ctx.storage.get<Record<string, number>>("votes")) ?? {};
+        if (id in votes) return; // one answer per connection
+        votes[id] = index;
+        await this.ctx.storage.put("votes", votes);
+        break;
+      }
+
+      case "hand:toggle": {
+        if (!(await this.ctx.storage.get<boolean>("handsOn"))) return;
+        const hands = (await this.ctx.storage.get<Record<string, true>>("hands")) ?? {};
+        if (hands[id]) delete hands[id];
+        else hands[id] = true;
+        await this.ctx.storage.put("hands", hands);
+        break;
+      }
+
+      default:
+        return;
+    }
+    await this.pushInteract();
+  }
+
+  // ---------- fan-out ----------
+
+  /** Sends poll and hands state. Teachers get full results; students get results only when shared. */
+  private async pushInteract(): Promise<void> {
+    const poll = (await this.ctx.storage.get<Poll>("poll")) ?? null;
+    const votes = (await this.ctx.storage.get<Record<string, number>>("votes")) ?? {};
+    const hands = (await this.ctx.storage.get<Record<string, true>>("hands")) ?? {};
+    const handsOn = (await this.ctx.storage.get<boolean>("handsOn")) ?? false;
+    const counts = poll ? poll.options.map((_, i) => Object.values(votes).filter((v) => v === i).length) : [];
+    const total = Object.keys(votes).length;
+
+    for (const ws of this.ctx.getWebSockets()) {
+      try {
+        if (this.ctx.getTags(ws)[0] === "teacher") {
+          ws.send(
+            JSON.stringify({
+              type: "interact",
+              poll: poll ? { ...poll, counts, total } : null,
+              handsOn,
+              handsRaised: Object.keys(hands).length,
+            }),
+          );
+        } else {
+          const id = (ws.deserializeAttachment() as { id?: string } | null)?.id;
+          const showResults = !!poll && poll.shareResults;
+          ws.send(
+            JSON.stringify({
+              type: "interact",
+              poll: poll
+                ? {
+                    id: poll.id,
+                    question: poll.question,
+                    options: poll.options,
+                    open: poll.open,
+                    counts: showResults ? counts : null,
+                    total: showResults ? total : null,
+                  }
+                : null,
+              myVote: id !== undefined && id in votes ? votes[id] : null,
+              handsOn,
+              myHand: !!(id && hands[id]),
+            }),
+          );
+        }
+      } catch {
+        // socket closing; cleanup happens in webSocketClose
+      }
+    }
+  }
+
+  // ---------- broadcast and presence ----------
 
   private async handleGone(ws: WebSocket): Promise<void> {
     if (this.ctx.getTags(ws).includes("teacher")) {

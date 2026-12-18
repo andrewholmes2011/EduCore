@@ -9,7 +9,10 @@
 <body class="teacher">
   <header class="topbar">
     <div class="brand">Classroom Broadcast <span class="sub">Teacher</span></div>
-    <button id="logoutBtn" class="btn ghost hidden" type="button">Sign out</button>
+    <div class="row">
+      <a href="/teachadd" class="btn ghost">Manage teachers</a>
+      <button id="logoutBtn" class="btn ghost hidden" type="button">Sign out</button>
+    </div>
   </header>
 
   <main>
@@ -61,6 +64,35 @@
         </div>
       </div>
 
+      <div class="grid">
+        <div class="card">
+          <h2>Poll</h2>
+          <label>Question
+            <input id="pollQuestion" placeholder="Which option do you pick?" maxlength="200">
+          </label>
+          <label>Options (separated by commas, 2 to 10)
+            <input id="pollOptions" value="A,B,C,D" maxlength="200">
+          </label>
+          <label class="inline"><input id="pollShare" type="checkbox"> Students can see results</label>
+          <div class="actions">
+            <button id="startPollBtn" class="btn primary" type="button" disabled>Start poll</button>
+            <button id="endPollBtn" class="btn danger" type="button" disabled>End poll</button>
+          </div>
+          <p id="pollError" class="error" role="alert"></p>
+          <p id="pollStatus" class="hint">No poll yet.</p>
+          <div id="pollResults" class="stack"></div>
+        </div>
+
+        <div class="card">
+          <h2>Raised hands</h2>
+          <div class="actions">
+            <button id="handsBtn" class="btn primary" type="button" disabled>Enable hands</button>
+            <button id="lowerHandsBtn" class="btn ghost" type="button" disabled>Lower all hands</button>
+          </div>
+          <p id="handsCount" class="viewers">0 hand(s) raised</p>
+        </div>
+      </div>
+
       <div class="card">
         <div class="preview-head">
           <h2>Preview</h2>
@@ -75,5 +107,6 @@
 
   <script src="/common.js"></script>
   <script src="/teacher.js"></script>
+  <script src="/interact-teacher.js"></script>
 </body>
 </html>

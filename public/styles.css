@@ -174,3 +174,6 @@ a.btn { text-decoration: none; display: inline-block; }
 .interact h2 { font-size: 1.1rem; margin: 0 0 0.5rem; }
 label.inline { display: flex; align-items: center; gap: 0.5rem; }
 label.inline input { width: auto; margin: 0; }
+.roster-row { display: flex; justify-content: space-between; gap: 1rem; padding: 0.5rem 0; border-bottom: 1px solid var(--border); }
+.roster-id { font-family: ui-monospace, Consolas, monospace; font-weight: 600; }
+.roster-status { color: var(--muted); }

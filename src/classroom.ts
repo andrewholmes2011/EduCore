@@ -2,6 +2,7 @@
 //  - the active broadcast (publisher session, video track, optional audio track)
 //  - the teacher's forced full-screen flag
 //  - the poll and raised-hands state (one vote or hand per browser ID)
+//  - a live device roster for the teacher
 //  - WebSocket fan-out so students never need to poll
 //  - an end-of-broadcast safety net if the teacher's publishing tab disappears
 
@@ -172,6 +173,13 @@ export class ClassroomRoom {
         break;
       }
 
+      case "poll:clear": {
+        // Removes the poll and all votes. Student screens clear the poll immediately.
+        await this.ctx.storage.delete("poll");
+        await this.ctx.storage.delete("votes");
+        break;
+      }
+
       case "hands:enable": {
         const on = !!msg.on;
         await this.ctx.storage.put("handsOn", on);
@@ -226,7 +234,11 @@ export class ClassroomRoom {
 
   // ---------- fan-out ----------
 
-  /** Sends poll and hands state. Teachers get full results; students get results only when shared. */
+  /**
+   * Sends poll and hands state.
+   * Teachers get counts, the device roster, and short device IDs (never full browser IDs).
+   * Students get results only when the teacher has shared them.
+   */
   private async pushInteract(): Promise<void> {
     const poll = (await this.ctx.storage.get<Poll>("poll")) ?? null;
     const votes = (await this.ctx.storage.get<Record<string, number>>("votes")) ?? {};
@@ -234,6 +246,7 @@ export class ClassroomRoom {
     const handsOn = (await this.ctx.storage.get<boolean>("handsOn")) ?? false;
     const counts = poll ? poll.options.map((_, i) => Object.values(votes).filter((v) => v === i).length) : [];
     const total = Object.keys(votes).length;
+    const roster = this.roster(poll, votes, hands);
 
     for (const ws of this.ctx.getWebSockets()) {
       try {
@@ -244,6 +257,7 @@ export class ClassroomRoom {
               poll: poll ? { ...poll, counts, total } : null,
               handsOn,
               handsRaised: Object.keys(hands).length,
+              roster,
             }),
           );
         } else {
@@ -275,6 +289,26 @@ export class ClassroomRoom {
     }
   }
 
+  /** One entry per connected browser: short ID, vote label, and hand state. */
+  private roster(
+    poll: Poll | null,
+    votes: Record<string, number>,
+    hands: Record<string, true>,
+  ): Array<{ device: string; voted: string | null; hand: boolean }> {
+    const seen = new Map<string, { device: string; voted: string | null; hand: boolean }>();
+    for (const ws of this.ctx.getWebSockets("viewer")) {
+      const a = ws.deserializeAttachment() as ViewerAttachment | null;
+      if (!a?.bid || seen.has(a.bid)) continue;
+      const vote = a.bid in votes ? votes[a.bid] : null;
+      seen.set(a.bid, {
+        device: a.bid.slice(0, 6),
+        voted: vote !== null && poll ? poll.options[vote] : null,
+        hand: !!hands[a.bid],
+      });
+    }
+    return [...seen.values()].sort((x, y) => x.device.localeCompare(y.device));
+  }
+
   // ---------- broadcast and presence ----------
 
   private async handleGone(ws: WebSocket): Promise<void> {
@@ -283,9 +317,26 @@ export class ClassroomRoom {
       if (live && !(await this.publisherConnected(ws))) {
         await this.ctx.storage.setAlarm(Date.now() + PUBLISHER_GRACE_MS);
       }
-    } else {
-      await this.notify();
+      return;
     }
+
+    // A student left. If this browser has no other open connection, clear its raised hand
+    // right away. Its vote stays in the count.
+    const a = ws.deserializeAttachment() as ViewerAttachment | null;
+    if (a?.bid) {
+      const stillOpen = this.ctx.getWebSockets("viewer").some(
+        (other) => other !== ws && (other.deserializeAttachment() as ViewerAttachment | null)?.bid === a.bid,
+      );
+      if (!stillOpen) {
+        const hands = (await this.ctx.storage.get<Record<string, true>>("hands")) ?? {};
+        if (hands[a.bid]) {
+          delete hands[a.bid];
+          await this.ctx.storage.put("hands", hands);
+        }
+      }
+    }
+    await this.notify(ws);
+    await this.pushInteract();
   }
 
   private async publisherConnected(exclude?: WebSocket): Promise<boolean> {

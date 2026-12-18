@@ -77,6 +77,7 @@
           <div class="actions">
             <button id="startPollBtn" class="btn primary" type="button" disabled>Start poll</button>
             <button id="endPollBtn" class="btn danger" type="button" disabled>End poll</button>
+            <button id="clearPollBtn" class="btn ghost" type="button" disabled>Clear poll</button>
           </div>
           <p id="pollError" class="error" role="alert"></p>
           <p id="pollStatus" class="hint">No poll yet.</p>
@@ -91,6 +92,11 @@
           </div>
           <p id="handsCount" class="viewers">0 hand(s) raised</p>
         </div>
+      </div>
+
+      <div class="card">
+        <h2>Connected devices</h2>
+        <div id="rosterList" class="stack">No devices connected.</div>
       </div>
 
       <div class="card">
